@@ -7,29 +7,51 @@
 set -euo pipefail
 
 # Validate the installed version and private boot API before entering any disk workflow.
-/usr/local/bin/02os-check-desktop --installer
+"${O2OS_CHECK_DESKTOP:-/usr/local/bin/02os-check-desktop}" --installer
 
 cat <<'EOF'
 Install 02_OS
 
-Choose the GNOME desktop profile when the installer asks which desktop to install.
-Partitioning, user account, and bootloader prompts still run.
-The default install stays that desktop profile. Pass --developer to also
-install the developer package list. That list is not installed otherwise.
+The GNOME desktop profile, NetworkManager (Wi-Fi/Ethernet), PipeWire audio,
+Bluetooth, zram swap, and NTP are pre-selected by default.
+Disk configuration, user account, bootloader, and timezone prompts still run.
+Keep "Use Network Manager (default backend)" for Network configuration (do NOT
+choose "Copy ISO network configuration", which only handles iwd/networkd).
+Pass --developer to also install the developer package list. That list is not
+installed otherwise.
 After the base system is installed, and again after the desktop packages
 are installed, the 02_OS provisioner copies the 02 desktop profile, agent
 binaries, user daemon, and branding into the new system.
 EOF
 
 developer=0
+has_config=0
+show_help=0
 kept=()
 for arg in "$@"; do
-  if [[ "${arg}" == "--developer" ]]; then
-    developer=1
-  else
-    kept+=("${arg}")
-  fi
+  case "${arg}" in
+    --developer)
+      developer=1
+      ;;
+    --config|--config=*|--config-url|--config-url=*)
+      has_config=1
+      kept+=("${arg}")
+      ;;
+    -h|--help|--version)
+      show_help=1
+      kept+=("${arg}")
+      ;;
+    *)
+      kept+=("${arg}")
+      ;;
+  esac
 done
+
+defaults_file="${O2OS_INSTALLER_DEFAULTS:-/usr/local/share/02os/installer-defaults.json}"
+if [[ "${has_config}" -eq 0 && "${show_help}" -eq 0 && -r "${defaults_file}" ]]; then
+  kept=(--config "${defaults_file}" "${kept[@]}")
+fi
+
 if [[ "${developer}" -eq 1 ]]; then
   export O2OS_DEVELOPER=1
   sudo_env=(--preserve-env=O2OS_DEVELOPER)

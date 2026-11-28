@@ -35,6 +35,17 @@ def _developer_selected():
     return os.environ.get(DEVELOPER_FLAG) == "1"
 
 
+def _has_entry(path):
+    return path.exists() or path.is_symlink()
+
+
+def _is_masked_unit(target_root, unit_name):
+    import os
+
+    unit = target_root / "etc/systemd/system" / unit_name
+    return unit.is_symlink() and os.readlink(unit) == "/dev/null"
+
+
 class Plugin:
     def on_install(self, installation):
         # Plymouth owns /etc/plymouth/plymouthd.conf. Install it before the
@@ -47,6 +58,7 @@ class Plugin:
 
     def on_genfstab(self, installation):
         self._install_desktop_packages(installation)
+        self._ensure_hardware_defaults(installation)
         self._provision(installation)
         installation.arch_chroot("/usr/local/bin/02os-check-desktop")
         # The desktop and its official dependencies are installed by this point.
@@ -254,6 +266,60 @@ class Plugin:
                 if name not in packages:
                     packages.append(name)
         add(packages)
+
+    def _ensure_hardware_defaults(self, installation):
+        """Ensure Wi-Fi/network, PipeWire audio, and Bluetooth work on first boot."""
+        import os
+        from pathlib import Path
+
+        target_value = getattr(installation, "target", None)
+        if not target_value:
+            return
+        target_root = Path(str(target_value))
+        if not target_root.is_dir():
+            return
+
+        # 1. Conflict-free PipeWire fallback when user left Audio unconfigured.
+        if not _has_entry(target_root / "usr/bin/pulseaudio"):
+            pipewire_markers = (
+                target_root / "usr/bin/pipewire-pulse",
+                target_root / "usr/share/alsa/alsa.conf.d/99-pipewire-default.conf",
+                target_root / "usr/bin/wireplumber",
+            )
+            if not all(_has_entry(marker) for marker in pipewire_markers):
+                add = getattr(installation, "add_additional_packages", None)
+                if callable(add):
+                    add(["pipewire", "pipewire-alsa", "pipewire-pulse", "wireplumber"])
+
+        # 2. Ensure a network manager runs and clean up dangling stub-resolv.conf
+        # left behind if someone chose "Copy ISO network configuration" on 02_OS.
+        multi_user_wants = target_root / "etc/systemd/system/multi-user.target.wants"
+        network_units = (
+            "NetworkManager.service",
+            "systemd-networkd.service",
+            "iwd.service",
+            "dhcpcd.service",
+        )
+        network_enabled = any(_has_entry(multi_user_wants / unit) for unit in network_units)
+        enable = getattr(installation, "enable_service", None)
+        if not network_enabled and not _is_masked_unit(target_root, "NetworkManager.service"):
+            if callable(enable):
+                enable("NetworkManager.service")
+            resolv = target_root / "etc/resolv.conf"
+            resolved_enabled = _has_entry(multi_user_wants / "systemd-resolved.service")
+            if resolv.is_symlink() and not resolved_enabled:
+                if os.readlink(resolv) == "/run/systemd/resolve/stub-resolv.conf":
+                    resolv.unlink()
+
+        # 3. Enable bluetooth.service (creating dbus-org.bluez.service alias) when installed.
+        bt_unit = target_root / "usr/lib/systemd/system/bluetooth.service"
+        bt_wants = target_root / "etc/systemd/system/bluetooth.target.wants/bluetooth.service"
+        bt_multi = multi_user_wants / "bluetooth.service"
+        bt_alias = target_root / "etc/systemd/system/dbus-org.bluez.service"
+        bt_enabled = (_has_entry(bt_wants) or _has_entry(bt_multi)) and _has_entry(bt_alias)
+        if _has_entry(bt_unit) and not _is_masked_unit(target_root, "bluetooth.service") and not bt_enabled:
+            if callable(enable):
+                enable("bluetooth.service")
 
     def _provision(self, installation):
         from pathlib import Path

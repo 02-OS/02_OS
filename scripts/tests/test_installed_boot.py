@@ -474,5 +474,120 @@ class FirmwareTitleTests(unittest.TestCase):
                     self.assertTrue(all("--create" in argv and "--bootnum" not in argv and "--delete-bootnum" not in argv for argv in commands))
 
 
+class HardwareDefaultsTests(unittest.TestCase):
+    setUp = InstalledBootTests.setUp
+    installation = InstalledBootTests.installation
+
+    def _target(self, root, *, with_pipewire=True, with_pulseaudio=False,
+                network_units=(), bluetooth_installed=True, bluetooth_enabled=False,
+                masked_units=(), resolv_target=None, resolved_enabled=False):
+        target = self.installation(["base", "udev", "kms", "filesystems"])
+        target.target = root
+        target.enable_service = Mock()
+        wants = root / "etc/systemd/system/multi-user.target.wants"
+        wants.mkdir(parents=True, exist_ok=True)
+        if with_pulseaudio:
+            pa = root / "usr/bin/pulseaudio"
+            pa.parent.mkdir(parents=True, exist_ok=True)
+            pa.write_text("#!/bin/sh\n")
+        if with_pipewire:
+            for rel in (
+                "usr/bin/pipewire-pulse",
+                "usr/share/alsa/alsa.conf.d/99-pipewire-default.conf",
+                "usr/bin/wireplumber",
+            ):
+                p = root / rel
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_text("pipewire")
+        for unit in network_units:
+            (wants / unit).symlink_to(f"/usr/lib/systemd/system/{unit}")
+        if resolved_enabled:
+            (wants / "systemd-resolved.service").symlink_to("/usr/lib/systemd/system/systemd-resolved.service")
+        if resolv_target is not None:
+            resolv = root / "etc/resolv.conf"
+            resolv.parent.mkdir(parents=True, exist_ok=True)
+            resolv.symlink_to(resolv_target)
+        if bluetooth_installed:
+            unit = root / "usr/lib/systemd/system/bluetooth.service"
+            unit.parent.mkdir(parents=True, exist_ok=True)
+            unit.write_text("[Unit]\nConditionPathIsDirectory=/sys/class/bluetooth\n")
+        if bluetooth_enabled:
+            bt_wants = root / "etc/systemd/system/bluetooth.target.wants/bluetooth.service"
+            bt_wants.parent.mkdir(parents=True, exist_ok=True)
+            bt_wants.symlink_to("/usr/lib/systemd/system/bluetooth.service")
+            (root / "etc/systemd/system/dbus-org.bluez.service").symlink_to("/usr/lib/systemd/system/bluetooth.service")
+        for unit in masked_units:
+            masked = root / "etc/systemd/system" / unit
+            masked.parent.mkdir(parents=True, exist_ok=True)
+            masked.symlink_to("/dev/null")
+        return target
+
+    def test_enables_networkmanager_and_cleans_broken_iso_stub_resolv(self):
+        with tempfile.TemporaryDirectory(prefix="02os-hw-net-") as tmp:
+            root = Path(tmp) / "blank"
+            target = self._target(root, bluetooth_enabled=True)
+            self.plugin._ensure_hardware_defaults(target)
+            target.enable_service.assert_called_once_with("NetworkManager.service")
+
+        with tempfile.TemporaryDirectory(prefix="02os-hw-iso-copy-") as tmp:
+            root = Path(tmp) / "iso-copy"
+            target = self._target(
+                root,
+                bluetooth_enabled=True,
+                resolv_target="/run/systemd/resolve/stub-resolv.conf",
+                resolved_enabled=False,
+            )
+            self.plugin._ensure_hardware_defaults(target)
+            target.enable_service.assert_called_once_with("NetworkManager.service")
+            self.assertFalse((root / "etc/resolv.conf").is_symlink())
+
+    def test_preserves_custom_network_managers_and_resolv(self):
+        for unit in ("systemd-networkd.service", "iwd.service"):
+            with self.subTest(unit=unit), tempfile.TemporaryDirectory(prefix="02os-hw-keep-") as tmp:
+                root = Path(tmp)
+                target = self._target(
+                    root,
+                    network_units=(unit,),
+                    bluetooth_enabled=True,
+                    resolv_target="/run/systemd/resolve/stub-resolv.conf",
+                    resolved_enabled=False,
+                )
+                self.plugin._ensure_hardware_defaults(target)
+                target.enable_service.assert_not_called()
+                self.assertEqual(os.readlink(root / "etc/resolv.conf"), "/run/systemd/resolve/stub-resolv.conf")
+
+    def test_enables_bluetooth_unless_masked_missing_or_already_enabled(self):
+        with tempfile.TemporaryDirectory(prefix="02os-hw-bt-") as tmp:
+            root = Path(tmp)
+            target = self._target(root, network_units=("NetworkManager.service",), bluetooth_installed=True, bluetooth_enabled=False)
+            self.plugin._ensure_hardware_defaults(target)
+            target.enable_service.assert_called_once_with("bluetooth.service")
+
+        for label, kwargs in (
+            ("already_enabled", {"bluetooth_installed": True, "bluetooth_enabled": True}),
+            ("masked", {"bluetooth_installed": True, "masked_units": ("bluetooth.service",)}),
+            ("not_installed", {"bluetooth_installed": False}),
+        ):
+            with self.subTest(case=label), tempfile.TemporaryDirectory(prefix="02os-hw-bt-skip-") as tmp:
+                target = self._target(Path(tmp), network_units=("NetworkManager.service",), **kwargs)
+                self.plugin._ensure_hardware_defaults(target)
+                target.enable_service.assert_not_called()
+
+    def test_audio_fallback_installs_pipewire_unless_pulseaudio_or_pipewire_present(self):
+        with tempfile.TemporaryDirectory(prefix="02os-hw-audio-missing-") as tmp:
+            target = self._target(Path(tmp), with_pipewire=False, network_units=("NetworkManager.service",), bluetooth_enabled=True)
+            self.plugin._ensure_hardware_defaults(target)
+            target.add_additional_packages.assert_called_once_with(["pipewire", "pipewire-alsa", "pipewire-pulse", "wireplumber"])
+
+        for label, kwargs in (
+            ("pipewire_present", {"with_pipewire": True, "with_pulseaudio": False}),
+            ("pulseaudio_selected", {"with_pipewire": False, "with_pulseaudio": True}),
+        ):
+            with self.subTest(case=label), tempfile.TemporaryDirectory(prefix="02os-hw-audio-keep-") as tmp:
+                target = self._target(Path(tmp), network_units=("NetworkManager.service",), bluetooth_enabled=True, **kwargs)
+                self.plugin._ensure_hardware_defaults(target)
+                target.add_additional_packages.assert_not_called()
+
+
 if __name__ == "__main__":
     unittest.main()

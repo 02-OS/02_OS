@@ -36,6 +36,7 @@ file_permissions=(
   ["/usr/local/bin/02os-check-runtime"]="0:0:755"
   ["/usr/local/bin/02os-check-desktop"]="0:0:755"
   ["/usr/local/share/02os/archinstall_plugin.py"]="0:0:644"
+  ["/usr/local/share/02os/installer-defaults.json"]="0:0:644"
   ["/usr/bin/02"]="0:0:755"
   ["/usr/bin/02agent"]="0:0:755"
   ["/usr/bin/02-agentd"]="0:0:755"
