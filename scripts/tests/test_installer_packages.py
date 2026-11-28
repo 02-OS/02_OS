@@ -1,5 +1,6 @@
 """Installed GNOME defaults ship their packages, and not a broken installer entry."""
 import ast
+import json
 import os
 from pathlib import Path
 import subprocess
@@ -11,6 +12,7 @@ ROOT = Path(__file__).resolve().parents[2]
 OVERLAY = ROOT / "profile/airootfs"
 PROVISION = OVERLAY / "usr/local/bin/02os-provision"
 MANIFEST = OVERLAY / "usr/local/share/02os/installed-packages.txt"
+INSTALLER_DEFAULTS = OVERLAY / "usr/local/share/02os/installer-defaults.json"
 PLUGIN = OVERLAY / "usr/local/share/02os/archinstall_plugin.py"
 DEFAULTS = OVERLAY / "etc/dconf/db/local.d/00-02os"
 ICON_THEME = OVERLAY / "usr/share/icons/02-OS/index.theme"
@@ -67,15 +69,31 @@ class InstallerPackageTests(unittest.TestCase):
 
         required = {
             "adw-gtk-theme",
+            "bluez",
+            "bluez-utils",
+            "brightnessctl",
             "capitaine-cursors",
+            "dosfstools",
+            "exfatprogs",
             "git",
             "inter-font",
+            "iw",
+            "network-manager-applet",
+            "networkmanager",
+            "noto-fonts",
+            "noto-fonts-emoji",
+            "ntfsprogs",
             "papirus-icon-theme",
+            "pavucontrol",
             "power-profiles-daemon",
             "rtkit",
+            "sof-firmware",
             "vulkan-swrast",
+            "wireless-regdb",
             "wl-clipboard",
+            "wpa_supplicant",
             "xorg-xprop",
+            "zram-generator",
         }
         installed = package_names(MANIFEST)
         iso = package_names(ISO_PACKAGES)
@@ -121,7 +139,7 @@ class InstallerPackageTests(unittest.TestCase):
                 func = stmt.value.func
                 if isinstance(func, ast.Attribute):
                     calls.append(func.attr)
-        self.assertEqual(calls, ["_install_desktop_packages", "_provision", "arch_chroot", "_install_browsers", "_activate_theme"])
+        self.assertEqual(calls, ["_install_desktop_packages", "_ensure_hardware_defaults", "_provision", "arch_chroot", "_install_browsers", "_activate_theme"])
         install_calls = []
         for stmt in functions["on_install"].body:
             if isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Call):
@@ -130,6 +148,81 @@ class InstallerPackageTests(unittest.TestCase):
                     install_calls.append(func.attr)
         self.assertEqual(install_calls, ["add_additional_packages", "_provision", "_prepare_boot",
                                          "_configure_boot_branding", "_activate_theme"])
+
+    def test_installer_defaults_preselect_gnome_network_audio_and_bluetooth(self):
+        defaults = json.loads(INSTALLER_DEFAULTS.read_text())
+        self.assertEqual(defaults["version"], "4.5")
+        self.assertEqual(defaults["hostname"], "02os")
+        self.assertEqual(defaults["profile_config"]["profile"]["main"], "Desktop")
+        self.assertEqual(defaults["profile_config"]["profile"]["details"], ["GNOME"])
+        self.assertEqual(defaults["profile_config"]["gfx_driver"], "All open-source")
+        self.assertEqual(defaults["profile_config"]["greeter"], "gdm")
+        self.assertEqual(defaults["network_config"], {"type": "nm"})
+        self.assertEqual(defaults["app_config"]["audio_config"], {"audio": "pipewire"})
+        self.assertEqual(defaults["app_config"]["bluetooth_config"], {"enabled": True})
+        self.assertEqual(defaults["swap"], {"enabled": True, "algorithm": "zstd"})
+        self.assertTrue(defaults["ntp"])
+        self.assertEqual(defaults["kernels"], ["linux"])
+        self.assertNotIn("disk_config", defaults)
+        self.assertNotIn("auth_config", defaults)
+
+        profiledef = (ROOT / "profile/profiledef.sh").read_text()
+        self.assertIn('["/usr/local/share/02os/installer-defaults.json"]="0:0:644"', profiledef)
+
+    def test_installer_wrapper_injects_defaults_unless_overridden(self):
+        with tempfile.TemporaryDirectory(prefix="02os-install-args-") as tmp:
+            root = Path(tmp)
+            bindir = root / "bin"
+            bindir.mkdir()
+            captured = root / "captured.json"
+            check_stub = root / "check-desktop"
+            check_stub.write_text("#!/bin/sh\nexit 0\n")
+            check_stub.chmod(0o755)
+            runner_code = (
+                "#!/usr/bin/env python3\n"
+                "import json, os, sys\n"
+                "argv = sys.argv[1:]\n"
+                "if os.path.basename(sys.argv[0]) == 'sudo':\n"
+                "    idx = argv.index('--')\n"
+                "    argv = argv[idx + 2:]\n"
+                "with open(os.environ['CAPTURE_FILE'], 'w') as fh:\n"
+                "    json.dump({'argv': argv, 'dev': os.environ.get('O2OS_DEVELOPER', '')}, fh)\n"
+            )
+            for name in ("archinstall", "sudo"):
+                stub = bindir / name
+                stub.write_text(runner_code)
+                stub.chmod(0o755)
+            installer = OVERLAY / "usr/local/bin/02os-install"
+            base_env = {
+                **os.environ,
+                "PATH": f"{bindir}:{os.environ['PATH']}",
+                "O2OS_CHECK_DESKTOP": str(check_stub),
+                "O2OS_INSTALLER_DEFAULTS": str(INSTALLER_DEFAULTS),
+                "CAPTURE_FILE": str(captured),
+            }
+            base_env.pop("O2OS_DEVELOPER", None)
+
+            cases = [
+                ([], ["--plugin", "/usr/local/share/02os/archinstall_plugin.py", "--skip-version-check",
+                      "--config", str(INSTALLER_DEFAULTS)], ""),
+                (["--developer"], ["--plugin", "/usr/local/share/02os/archinstall_plugin.py", "--skip-version-check",
+                                   "--config", str(INSTALLER_DEFAULTS)], "1"),
+                (["--config", "/tmp/custom.json"], ["--plugin", "/usr/local/share/02os/archinstall_plugin.py",
+                                                    "--skip-version-check", "--config", "/tmp/custom.json"], ""),
+                (["--config-url", "https://example.invalid/cfg.json"],
+                 ["--plugin", "/usr/local/share/02os/archinstall_plugin.py", "--skip-version-check",
+                  "--config-url", "https://example.invalid/cfg.json"], ""),
+                (["--help"], ["--plugin", "/usr/local/share/02os/archinstall_plugin.py",
+                              "--skip-version-check", "--help"], ""),
+            ]
+            for extra_args, expected_argv, expected_dev in cases:
+                with self.subTest(args=extra_args):
+                    res = subprocess.run(["bash", str(installer), *extra_args],
+                                         env=base_env, capture_output=True, text=True, timeout=15)
+                    self.assertEqual(res.returncode, 0, res.stderr + res.stdout)
+                    data = json.loads(captured.read_text())
+                    self.assertEqual(data["argv"], expected_argv)
+                    self.assertEqual(data["dev"], expected_dev)
 
 
 class InstalledLauncherTests(unittest.TestCase):

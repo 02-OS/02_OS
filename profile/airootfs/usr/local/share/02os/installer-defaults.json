@@ -1,0 +1,35 @@
+{
+  "version": "4.5",
+  "archinstall-language": "English",
+  "hostname": "02os",
+  "profile_config": {
+    "profile": {
+      "main": "Desktop",
+      "details": [
+        "GNOME"
+      ],
+      "custom_settings": {}
+    },
+    "gfx_driver": "All open-source",
+    "greeter": "gdm"
+  },
+  "network_config": {
+    "type": "nm"
+  },
+  "app_config": {
+    "audio_config": {
+      "audio": "pipewire"
+    },
+    "bluetooth_config": {
+      "enabled": true
+    }
+  },
+  "swap": {
+    "enabled": true,
+    "algorithm": "zstd"
+  },
+  "ntp": true,
+  "kernels": [
+    "linux"
+  ]
+}
