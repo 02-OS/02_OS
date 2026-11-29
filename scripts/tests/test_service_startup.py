@@ -64,6 +64,19 @@ class ServiceStartupTests(unittest.TestCase):
         self.assertIn("mirror", directives(mirror, "ConditionKernelCommandLine"))
         self.assertNotIn("network-online.target", mirror.read_text())
 
+    def test_live_boot_avoids_offline_time_wait_stall_and_copytoram(self):
+        sysinit_wants = SYSTEM / "sysinit.target.wants"
+        self.assertFalse((sysinit_wants / "systemd-time-wait-sync.service").exists())
+        self.assertTrue((sysinit_wants / "systemd-timesyncd.service").is_symlink())
+        uefi_default = (ROOT / "profile/efiboot/loader/entries/01-archiso-linux.conf").read_text()
+        bios_default = (ROOT / "profile/syslinux/archiso_sys-linux.cfg").read_text()
+        self.assertIn("copytoram=n", uefi_default)
+        self.assertIn("copytoram=n", bios_default)
+        loader = (ROOT / "profile/efiboot/loader/loader.conf").read_text()
+        self.assertIn("timeout 3", loader)
+        uefi_ram = (ROOT / "profile/efiboot/loader/entries/05-archiso-ram-linux.conf").read_text()
+        self.assertIn("copytoram=y", uefi_ram)
+
 
 if __name__ == "__main__":
     unittest.main()

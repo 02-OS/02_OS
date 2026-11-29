@@ -20,13 +20,43 @@ for grp in wheel audio video input storage optical lp users rfkill power; do
   fi
 done
 
-
 echo "live:live" | chpasswd 2>/dev/null || true
 
 if [[ ! -d /home/live ]]; then
   mkdir -p /home/live
   cp -a /etc/skel/. /home/live/ 2>/dev/null || true
 fi
+
+# Live sessions should stay unlocked across idle/lid-suspend and avoid prompting
+# an auto-logged-in user for a new keyring password when opening Chrome/Brave.
+mkdir -p /home/live/.config/autostart
+cat > /home/live/.config/autostart/02os-live-nolock.desktop <<'EOF'
+[Desktop Entry]
+Type=Application
+Name=Disable Live Screen Lock
+Exec=sh -c 'gsettings set org.gnome.desktop.screensaver lock-enabled false; gsettings set org.gnome.session idle-delay 0'
+OnlyShowIn=GNOME;
+NoDisplay=true
+X-GNOME-Autostart-enabled=true
+EOF
+
+mkdir -p /home/live/.local/share/keyrings
+chmod 700 /home/live/.local/share/keyrings 2>/dev/null || true
+if [[ ! -f /home/live/.local/share/keyrings/default ]]; then
+  printf 'Default_keyring\n' > /home/live/.local/share/keyrings/default
+fi
+if [[ ! -f /home/live/.local/share/keyrings/Default_keyring.keyring ]]; then
+  cat > /home/live/.local/share/keyrings/Default_keyring.keyring <<'EOF'
+[keyring]
+display-name=Default keyring
+ctime=0
+mtime=0
+lock-on-idle=false
+lock-after=false
+EOF
+fi
+chmod 600 /home/live/.local/share/keyrings/default /home/live/.local/share/keyrings/Default_keyring.keyring 2>/dev/null || true
+
 chown -R live:live /home/live 2>/dev/null || chown -R 1000:1000 /home/live 2>/dev/null || true
 chmod 750 /home/live 2>/dev/null || true
 exit 0
