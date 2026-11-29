@@ -29,12 +29,26 @@ fi
 
 # Live sessions should stay unlocked across idle/lid-suspend and avoid prompting
 # an auto-logged-in user for a new keyring password when opening Chrome/Brave.
-mkdir -p /home/live/.config/autostart
+mkdir -p /home/live/.local/bin /home/live/.config/autostart
+cat > /home/live/.local/bin/02os-live-session-init <<'EOF'
+#!/usr/bin/env bash
+set -u
+gsettings set org.gnome.desktop.screensaver lock-enabled false || true
+gsettings set org.gnome.desktop.session idle-delay 0 || true
+gdbus call --session \
+  --dest org.freedesktop.secrets \
+  --object-path /org/freedesktop/secrets \
+  --method org.freedesktop.Secret.Service.Unlock \
+  "[objectpath '/org/freedesktop/secrets/collection/Default_5fkeyring']" \
+  >/dev/null 2>&1 || true
+EOF
+chmod 755 /home/live/.local/bin/02os-live-session-init 2>/dev/null || true
+
 cat > /home/live/.config/autostart/02os-live-nolock.desktop <<'EOF'
 [Desktop Entry]
 Type=Application
 Name=Disable Live Screen Lock
-Exec=sh -c 'gsettings set org.gnome.desktop.screensaver lock-enabled false; gsettings set org.gnome.session idle-delay 0'
+Exec=/home/live/.local/bin/02os-live-session-init
 OnlyShowIn=GNOME;
 NoDisplay=true
 X-GNOME-Autostart-enabled=true

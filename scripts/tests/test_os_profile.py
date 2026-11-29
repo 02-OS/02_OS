@@ -331,8 +331,13 @@ class OSProfileTests(unittest.TestCase):
         self.assertIn("WaylandEnable=True", gdm_conf)
 
         ensure_live = (OVERLAY / "usr/local/bin/02os-ensure-live-user").read_text()
+        self.assertIn("02os-live-session-init", ensure_live)
         self.assertIn("02os-live-nolock.desktop", ensure_live)
         self.assertIn("org.gnome.desktop.screensaver lock-enabled false", ensure_live)
+        self.assertIn("org.gnome.desktop.session idle-delay 0", ensure_live)
+        self.assertNotIn("org.gnome.session idle-delay", ensure_live)
+        self.assertIn("org.freedesktop.Secret.Service.Unlock", ensure_live)
+        self.assertIn("Default_5fkeyring", ensure_live)
         self.assertIn("Default_keyring.keyring", ensure_live)
         self.assertIn("lock-on-idle=false", ensure_live)
 
@@ -341,6 +346,7 @@ class OSProfileTests(unittest.TestCase):
         self.assertNotIn("etc/gdm/custom.conf", provision)
         self.assertNotIn("02os-ensure-live-user", provision)
         self.assertNotIn("02os-live-nolock", provision)
+        self.assertNotIn("02os-live-session-init", provision)
 
     def test_product_name_is_02os(self):
         identity = (OVERLAY / "etc/os-release").read_text()
