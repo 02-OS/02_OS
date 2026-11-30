@@ -50,13 +50,17 @@ if [[ ${selected[02os-agent-runtime]:-} || ${selected[02os-desktop]:-} || ${sele
     # Package inputs live in etc and usr. Exclude the live user's home and
     # all installer defaults, which are unrelated to the package builds.
     if [[ ${selected[02os-desktop]:-} ]]; then
-        paths+=(profile/airootfs/etc/{dconf,sysctl.d,systemd/zram-generator.conf})
+        paths+=(profile/airootfs/etc/{02os,dconf,sysctl.d,systemd/zram-generator.conf})
         paths+=(profile/airootfs/usr/lib/tmpfiles.d/02os-zero-portal.conf)
-        paths+=(profile/airootfs/usr/share/{backgrounds/02os,icons/02-OS,icons/hicolor/scalable/apps/02os-logo.svg,pixmaps/02os-logo.svg,plymouth/themes/02-zero-portal})
+        paths+=(profile/airootfs/usr/local/bin/{02os-apply-boot-splash,02os-check-installed-session})
+        paths+=(profile/airootfs/usr/share/libalpm/hooks/50-02os-boot-splash.hook)
+        paths+=(profile/airootfs/usr/share/{02os/boot-splash.bmp,backgrounds/02os,icons/02-OS,icons/hicolor/scalable/apps/02os-logo.svg,pixmaps/02os-logo.svg,plymouth/themes/02-zero-portal})
         paths+=(profile/airootfs/usr/share/gnome-shell/extensions/{02-zero-portal,02-index-phase,02-agent-status}@02os)
     fi
     if [[ ${selected[02os-agent-runtime]:-} ]]; then
         paths+=(components/02-agent)
+        # cargo test compiles include_str! of this document from agent-index.
+        paths+=(docs/agent-runtime-architecture.md)
         paths+=(profile/airootfs/usr/lib/02-agent/prepare-storage.sh)
         paths+=(profile/airootfs/usr/lib/systemd/{user-generators/02-agent-storage,user/02-agentd.service})
     fi
