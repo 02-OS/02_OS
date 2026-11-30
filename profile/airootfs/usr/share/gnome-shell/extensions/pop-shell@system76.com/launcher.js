@@ -60,7 +60,7 @@ export class Launcher extends search.Search {
         this.activate_id = (id) => {
             ext.overlay.visible = false;
             const selected = this.options_array[id];
-            if (selected) {
+            if (selected && !selected.result.feedback) {
                 this.service?.activate(selected.result.id);
             }
         };
@@ -100,6 +100,18 @@ export class Launcher extends search.Search {
             }
             if (response.Update.length === 0) {
                 this.cleanup();
+                const button = new search.SearchOption(
+                    'No matching applications',
+                    'Open the app grid with Super+A or the dock nine-dot button.',
+                    null,
+                    null,
+                    this.icon_size(),
+                    null,
+                    null);
+                this.append_search_option(button);
+                const feedback = { result: { id: -1, feedback: true }, menu: null };
+                this.options.set(-1, feedback);
+                this.options_array.push(feedback);
                 return;
             }
             this.append_id = GLib.idle_add(GLib.PRIORITY_DEFAULT, () => {

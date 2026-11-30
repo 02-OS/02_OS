@@ -91,6 +91,7 @@ libnotify
 papirus-icon-theme
 pavucontrol
 polkit
+fwupd
 plymouth
 qt5-wayland
 qt6-wayland

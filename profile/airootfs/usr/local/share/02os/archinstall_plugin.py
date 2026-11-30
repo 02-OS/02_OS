@@ -66,6 +66,7 @@ class Plugin:
         # cannot accidentally install into the live system instead.
         self._install_browsers(installation)
         self._activate_theme(installation)
+        installation.arch_chroot("/usr/local/bin/02os-check-installed-session")
 
     def _install_browsers(self, installation):
         import subprocess
@@ -167,6 +168,9 @@ class Plugin:
             if getattr(installation, "_02os_theme_activated_state", None) == state:
                 return
         installation.arch_chroot(f"plymouth-set-default-theme {PLYMOUTH_THEME}")
+        # The linux preset ships splash-arch.bmp. Rewrite it before this UKI
+        # build, and again from the pacman hook on a later kernel install.
+        installation.arch_chroot("/usr/local/bin/02os-apply-boot-splash")
         if not installation.mkinitcpio(["-P"]):
             raise RuntimeError("Could not generate the installed Plymouth initramfs")
         if state is not None:

@@ -88,7 +88,7 @@ For complete documentation:
 | Piece | What you get |
 | :--- | :--- |
 | **Desktop Environment** | GNOME Shell 51 + Pop Shell (optional tiling toggle with `Super+Y`) |
-| **Dock** | Dash to Dock + Flourish — Centered dock with smooth hover magnification and a single app launch bounce |
+| **Dock** | Appearance variant 02: centered Dash to Dock that hides until the pointer meets the bottom edge, plus Flourish hover magnification and one launch bounce |
 | **Window motion** | Gentle jelly effect while dragging windows; honors GNOME's animation setting |
 | **Theme** | adw-gtk3-dark, Capitaine cursors, Inter 11 |
 | **Icons** | **02-OS** — Custom handcrafted glassmorphic vector icon theme (70+ scalable SVGs) |
@@ -106,8 +106,11 @@ For disposable installed-OS VM tests, use the shared credentials documented in
 [VM testing](docs/VM_TESTING.md).
 
 See [Desktop motion](docs/desktop-motion.md) for settings, package versions and maintenance instructions.
-Chrome is pinned to the bottom dock. Brave is available in Show Applications
-alongside the other apps; open that grid with the nine-dot button or **Super+A**.
+Chrome is pinned to the bottom dock. The dock autohides; move the pointer to the
+bottom edge to show it. The top panel stays GNOME's panel, with the weekday clock.
+Brave is available in Show Applications alongside the other apps. Open that grid
+with the nine-dot button or **Super+A**. **Super** opens the overview, and
+**Super+/** searches applications.
 Both browsers are native, preinstalled applications with matching 02-OS icons.
 Each image build resolves the latest stable vendor packages, verifies their
 signed repository metadata and downloads, and records the exact versions in
@@ -133,6 +136,8 @@ These effects ship in new builds from this source. The previously tested
 | **Super+,** | Minimize window |
 | **Super+V** | Toggle notification / message tray |
 | **Super** | Overview / App Launcher |
+| **Super+A** | App grid |
+| **Super+/** | Search applications |
 | **Super+1..4** | Switch workspaces |
 
 **Super+L** locks the screen. Use **Super+Right** to focus the window to the right;

@@ -1,0 +1,180 @@
+#!/usr/bin/env python3
+"""Check the installed appearance, boot splash, firmware plugin, and launcher."""
+import argparse
+from pathlib import Path
+import sys
+
+
+APPEARANCE = "02"
+SPLASH = "usr/share/02os/boot-splash.bmp"
+ARCH_SPLASH = "splash-arch.bmp"
+DOCK = "org/gnome/shell/extensions/dash-to-dock"
+WM = "org/gnome/desktop/wm/preferences"
+INTERFACE = "org/gnome/desktop/interface"
+
+
+def parse_keyfile(text):
+    sections = {}
+    current = None
+    for raw in text.splitlines():
+        line = raw.split("#", 1)[0].strip()
+        if not line:
+            continue
+        if line.startswith("[") and line.endswith("]"):
+            current = line[1:-1]
+            sections.setdefault(current, {})
+            continue
+        if current is None or "=" not in line:
+            raise ValueError(f"dconf entry outside a group: {raw}")
+        key, value = line.split("=", 1)
+        sections[current][key.strip()] = value.strip()
+    return sections
+
+
+def merged_defaults(root):
+    directory = root / "etc/dconf/db/local.d"
+    merged = {}
+    if not directory.is_dir():
+        raise ValueError(f"missing dconf defaults: {directory}")
+    for path in sorted(directory.iterdir()):
+        if not path.is_file() or path.is_symlink():
+            continue
+        for section, keys in parse_keyfile(path.read_text(encoding="utf-8")).items():
+            merged.setdefault(section, {}).update(keys)
+    return merged
+
+
+def package_present(database, name):
+    if not database.is_dir():
+        return None
+    prefix = name + "-"
+    for path in database.iterdir():
+        if not path.is_dir():
+            continue
+        rest = path.name[len(prefix):] if path.name.startswith(prefix) else ""
+        if rest[:1].isdigit():
+            return True
+    return False
+
+
+def check_appearance(root):
+    marker = root / "etc/02os/appearance"
+    if not marker.is_file() or marker.is_symlink():
+        raise ValueError("installed system has no /etc/02os/appearance marker")
+    variant = marker.read_text(encoding="utf-8").strip()
+    if variant != APPEARANCE:
+        raise ValueError(f"appearance variant is {variant!r}, expected {APPEARANCE}")
+    defaults = merged_defaults(root)
+    dock = defaults.get(DOCK, {})
+    expected_dock = {
+        "dock-position": "'BOTTOM'",
+        "dock-fixed": "false",
+        "autohide": "true",
+        "extend-height": "false",
+        "always-center-icons": "true",
+        "show-show-apps-button": "true",
+    }
+    for key, value in expected_dock.items():
+        if dock.get(key) != value:
+            raise ValueError(f"{DOCK} {key} is {dock.get(key)!r}, expected {value}")
+    if defaults.get(INTERFACE, {}).get("clock-show-weekday") != "true":
+        raise ValueError("top panel weekday clock is not enabled")
+    if defaults.get(WM, {}).get("button-layout") != "'close,minimize,maximize:'":
+        raise ValueError("variant 02 window buttons are not on the left")
+    if "toggle-maximized" in defaults.get("org/gnome/desktop/wm/keybindings", {}):
+        if defaults["org/gnome/desktop/wm/keybindings"].get("toggle-maximized") == "['<Super>Up']":
+            raise ValueError("variant file reintroduced Super+Up maximize")
+    return variant
+
+
+def check_boot_splash(root):
+    splash = root / SPLASH
+    if not splash.is_file() or splash.is_symlink():
+        raise ValueError(f"missing {SPLASH}")
+    header = splash.read_bytes()[:2]
+    if header != b"BM":
+        raise ValueError("02_OS boot splash is not a BMP")
+    preset_dir = root / "etc/mkinitcpio.d"
+    if not preset_dir.is_dir():
+        return "splash-bmp"
+    presets = [path for path in sorted(preset_dir.glob("*.preset")) if path.is_file() and not path.is_symlink()]
+    for preset in presets:
+        text = preset.read_text(encoding="utf-8", errors="replace")
+        if ARCH_SPLASH in text:
+            raise ValueError(f"{preset.name} still shows the Arch splash")
+        # archiso's preset has no UKI options. An options line must name some
+        # splash, and that splash must not be the Arch bitmap.
+        if "_options=" in text and "--splash" not in text:
+            raise ValueError(f"{preset.name} does not name a splash")
+    return f"splash-presets:{len(presets)}"
+
+
+def check_firmware(root):
+    database = root / "var/lib/pacman/local"
+    fwupd = package_present(database, "fwupd")
+    if fwupd is False:
+        raise ValueError("fwupd is not installed, so libgs_plugin_fwupd.so cannot load libfwupd.so.3")
+    lib_dir = root / "usr/lib"
+    plugins = []
+    libraries = []
+    if lib_dir.is_dir():
+        plugins = [path for path in lib_dir.glob("**/libgs_plugin_fwupd.so") if path.is_file()]
+        libraries = [path for path in lib_dir.glob("libfwupd.so.3*") if path.is_file() or path.is_symlink()]
+    if plugins and not libraries:
+        raise ValueError("libgs_plugin_fwupd.so is installed but libfwupd.so.3 is missing")
+    if plugins and libraries:
+        return "firmware-plugin-loaded"
+    if fwupd:
+        return "fwupd-installed"
+    return "firmware-plugin-absent"
+
+
+def check_launcher(root):
+    launcher = root / "usr/local/bin/pop-launcher"
+    if not launcher.is_file():
+        raise ValueError("pop-launcher is not installed")
+    overlay = root / "usr/local/bin/pop-shell-shortcuts"
+    if overlay.is_file():
+        text = overlay.read_text(encoding="utf-8")
+        if "Super + /" not in text:
+            raise ValueError("shortcut overlay omits the Super+/ launcher")
+        if "Super + A" not in text:
+            raise ValueError("shortcut overlay omits the Super+A app grid")
+    search = root / "usr/share/gnome-shell/extensions/pop-shell@system76.com/search.js"
+    if search.is_file() and "Super+A opens the app grid" not in search.read_text(encoding="utf-8"):
+        raise ValueError("launcher hint does not mention Super+A")
+    feedback = root / "usr/share/gnome-shell/extensions/pop-shell@system76.com/launcher.js"
+    if feedback.is_file() and "No matching applications" not in feedback.read_text(encoding="utf-8"):
+        raise ValueError("an empty launcher search has no feedback")
+    defaults = merged_defaults(root)
+    if defaults.get(DOCK, {}).get("show-show-apps-button") != "true":
+        raise ValueError("the dock nine-dot button is hidden")
+    return "launcher-ready"
+
+
+def check(root):
+    root = Path(root)
+    return {
+        "appearance": check_appearance(root),
+        "boot": check_boot_splash(root),
+        "firmware": check_firmware(root),
+        "launcher": check_launcher(root),
+    }
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("root", nargs="?", type=Path, default=Path("/"))
+    args = parser.parse_args()
+    try:
+        result = check(args.root)
+    except (OSError, ValueError) as error:
+        print(f"02os-check-installed-session: {error}", file=sys.stderr)
+        return 1
+    for name in ("appearance", "boot", "firmware", "launcher"):
+        print(f"{name}: {result[name]}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

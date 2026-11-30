@@ -39,7 +39,7 @@ export class Search {
             can_focus: true,
             x_expand: true,
         });
-        this.entry.set_hint_text("  Type to search apps, or type '?' for more options.");
+        this.entry.set_hint_text("Search apps. Super+A opens the app grid. The dock nine-dot button does too.");
         this.text = this.entry.get_clutter_text();
         this.text.set_use_markup(true);
         this.dialog.setInitialKeyFocus(this.text);

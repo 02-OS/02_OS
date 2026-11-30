@@ -1,0 +1,72 @@
+#!/bin/bash
+# Replace the Arch unified-kernel splash before mkinitcpio builds an image.
+# A missing preset directory is not an error: the kernel package may not be
+# unpacked yet. A later kernel install runs this again from the pacman hook.
+set -euo pipefail
+
+splash_path="/usr/share/02os/boot-splash.bmp"
+arch_splash="/usr/share/systemd/bootctl/splash-arch.bmp"
+root="${1:-/}"
+root="${root%/}"
+if [[ -z "${root}" ]]; then
+  root="/"
+fi
+
+prefix="${root}"
+if [[ "${root}" == "/" ]]; then
+  prefix=""
+fi
+
+splash="${prefix}${splash_path}"
+if [[ ! -f "${splash}" || -L "${splash}" ]]; then
+  echo "02os-apply-boot-splash: missing ${splash}" >&2
+  exit 1
+fi
+
+preset_dir="${prefix}/etc/mkinitcpio.d"
+if [[ ! -d "${preset_dir}" ]]; then
+  echo "02os-apply-boot-splash: no preset directory at ${preset_dir}" >&2
+  exit 0
+fi
+
+shopt -s nullglob
+presets=("${preset_dir}/"*.preset)
+if [[ ${#presets[@]} -eq 0 ]]; then
+  echo "02os-apply-boot-splash: no presets in ${preset_dir}" >&2
+  exit 0
+fi
+
+rewrite_preset() {
+  local preset="$1"
+  local tmp key body line
+  if [[ -L "${preset}" || ! -f "${preset}" ]]; then
+    echo "02os-apply-boot-splash: refusing non-regular preset ${preset}" >&2
+    exit 1
+  fi
+  tmp="$(mktemp "${preset}.02os.XXXXXX")"
+  while IFS= read -r line || [[ -n "${line}" ]]; do
+    line="${line//${arch_splash}/${splash_path}}"
+    if [[ "${line}" =~ ^([A-Za-z0-9_]*options)=\"(.*)\"[[:space:]]*$ ]]; then
+      key="${BASH_REMATCH[1]}"
+      body="${BASH_REMATCH[2]}"
+      if [[ "${body}" != *"--splash"* ]]; then
+        if [[ -n "${body}" ]]; then
+          body="${body} --splash ${splash_path}"
+        else
+          body="--splash ${splash_path}"
+        fi
+      fi
+      line="${key}=\"${body}\""
+    fi
+    printf '%s\n' "${line}"
+  done < "${preset}" > "${tmp}"
+  mv -f -- "${tmp}" "${preset}"
+  if grep -q "${arch_splash}" -- "${preset}"; then
+    echo "02os-apply-boot-splash: ${preset} still names the Arch splash" >&2
+    exit 1
+  fi
+}
+
+for preset in "${presets[@]}"; do
+  rewrite_preset "${preset}"
+done

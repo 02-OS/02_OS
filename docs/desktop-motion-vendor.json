@@ -57,7 +57,7 @@
       "license_source": "https://raw.githubusercontent.com/pop-os/shell/master_noble/LICENSE",
       "snapshot_commit_verified": false,
       "inspected_upstream_head": "7898b65c20735057faf0797f8ed056704ca55f0d",
-      "content_sha256": "d9ea1a9a5b729d96969bdc138fd148884e8ab408b5cd95a54d80ed2b2424d0d0",
+      "content_sha256": "22280044d14a4e8b01f0584fd1e8c9a9468b39f1f3eddc0c503cd0d6b1b5d444",
       "content_sha256_excludes": [
         "PROVENANCE.md"
       ],
@@ -75,6 +75,7 @@
         "Escape user-selected floating-exception titles and classes, and match invalid persisted patterns literally.",
         "Compare both entity slot and generation, and allocate a fresh id when a slot is recycled.",
         "Drop a dead pop-launcher service on backend EOF so a later search can start a new one.",
+        "Tell an empty search that nothing matched and that Super+A or the dock nine-dot button opens the app grid.",
         "metadata.json lists shell-version 51 in addition to upstream master_noble versions 45-50.",
         "Use St.BoxLayout orientation instead of the removed vertical property on GNOME 51.",
         "Only synchronize the X11 window-title menu control when it exists, preserving decoration updates on Wayland.",
