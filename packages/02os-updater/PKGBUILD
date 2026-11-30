@@ -1,0 +1,34 @@
+pkgname=02os-updater
+pkgver=0
+pkgrel=1
+pkgdesc='02_OS system update service and GTK Software Updates application'
+arch=('any')
+url='https://github.com/02-OS/02_OS'
+license=('GPL-3.0-or-later')
+depends=('pacman' 'systemd' 'polkit' 'python-gobject' 'gtk4' 'libadwaita' 'gnupg' 'curl')
+optdepends=('02os-keyring: authenticated 02_OS update repository trust')
+source=('02os-source.tar.gz')
+sha256sums=('REPLACED_BY_SOURCE_SHA256')
+
+check() {
+    cd "$srcdir/02os-source/packages/02os-updater"
+    python -m py_compile daemon.py transaction.py gui.py
+    python -m unittest discover -s tests -v
+}
+
+package() {
+    local recipes="$srcdir/02os-source/packages/02os-updater"
+    cd "$recipes"
+    install -Dm644 daemon.py "$pkgdir/usr/lib/02os-updater/daemon.py"
+    install -Dm644 transaction.py "$pkgdir/usr/lib/02os-updater/transaction.py"
+    install -Dm755 gui.py "$pkgdir/usr/bin/02os-updates"
+    for file in 02os-updater.service 02os-updater-check.service 02os-updater-check.timer; do
+        install -Dm644 "$file" "$pkgdir/usr/lib/systemd/system/$file"
+    done
+    install -d "$pkgdir/usr/lib/systemd/system/timers.target.wants"
+    ln -s ../02os-updater-check.timer "$pkgdir/usr/lib/systemd/system/timers.target.wants/02os-updater-check.timer"
+    install -Dm644 xyz.OS02.Updater.conf "$pkgdir/usr/share/dbus-1/system.d/xyz.OS02.Updater.conf"
+    install -Dm644 xyz.OS02.Updater.service "$pkgdir/usr/share/dbus-1/system-services/xyz.OS02.Updater.service"
+    install -Dm644 xyz.os02.update.policy "$pkgdir/usr/share/polkit-1/actions/xyz.os02.update.policy"
+    install -Dm644 xyz.OS02.Updates.desktop "$pkgdir/usr/share/applications/xyz.OS02.Updates.desktop"
+}

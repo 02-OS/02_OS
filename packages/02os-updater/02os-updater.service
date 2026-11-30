@@ -1,0 +1,21 @@
+[Unit]
+Description=02_OS system update service
+After=dbus.service
+
+[Service]
+Type=dbus
+BusName=xyz.OS02.Updater
+ExecStart=/usr/bin/python -I /usr/lib/02os-updater/daemon.py
+Restart=on-failure
+User=root
+Group=root
+StateDirectory=02os-updater
+StateDirectoryMode=0700
+CacheDirectory=02os-updater
+CacheDirectoryMode=0755
+UMask=0022
+PrivateTmp=yes
+ProtectHome=yes
+NoNewPrivileges=yes
+KillMode=process
+TimeoutStopSec=infinity

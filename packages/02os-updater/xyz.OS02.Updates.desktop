@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Software Updates
+Comment=Check and install system updates
+Exec=02os-updates
+Icon=02os-logo
+Terminal=false
+Categories=System;Settings;PackageManager;
+StartupNotify=true

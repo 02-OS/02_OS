@@ -1,11 +1,13 @@
 """Installed GNOME defaults ship their packages, and not a broken installer entry."""
 import ast
+import importlib.util
 import json
 import os
 from pathlib import Path
 import subprocess
 import tempfile
 import unittest
+from unittest.mock import Mock, call, patch
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -139,7 +141,7 @@ class InstallerPackageTests(unittest.TestCase):
                 func = stmt.value.func
                 if isinstance(func, ast.Attribute):
                     calls.append(func.attr)
-        self.assertEqual(calls, ["_install_desktop_packages", "_ensure_hardware_defaults", "_provision", "arch_chroot", "_install_browsers", "_activate_theme", "arch_chroot"])
+        self.assertEqual(calls, ["_install_desktop_packages", "_ensure_hardware_defaults", "_provision", "arch_chroot", "_activate_theme", "arch_chroot"])
         install_calls = []
         for stmt in functions["on_install"].body:
             if isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Call):
@@ -148,6 +150,53 @@ class InstallerPackageTests(unittest.TestCase):
                     install_calls.append(func.attr)
         self.assertEqual(install_calls, ["add_additional_packages", "_provision", "_prepare_boot",
                                          "_configure_boot_branding", "_activate_theme"])
+
+    def test_package_hooks_use_signed_or_legacy_path(self):
+        spec = importlib.util.spec_from_file_location("archinstall_plugin", PLUGIN)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+
+        for signed in (False, True):
+            with self.subTest(signed=signed):
+                trace = Mock()
+                installation = trace.installation
+                installation.target = Path("/mnt/disposable")
+                plugin = module.Plugin()
+                for method in (
+                    "_provision", "_prepare_boot", "_configure_boot_branding",
+                    "_activate_theme", "_install_desktop_packages",
+                    "_ensure_hardware_defaults", "_install_browsers",
+                ):
+                    setattr(plugin, method, getattr(trace, method))
+                with (
+                    patch.object(module, "_has_signed_repository", return_value=signed),
+                    patch.object(subprocess, "check_call", trace.check_call),
+                ):
+                    plugin.on_install(installation)
+                    plugin.on_genfstab(installation)
+
+                expected = [call.installation.add_additional_packages(["plymouth"])]
+                if signed:
+                    expected.append(call.check_call([
+                        "/usr/local/bin/02os-install-signed-packages", "/mnt/disposable",
+                    ]))
+                expected.extend([
+                    call._provision(installation),
+                    call._prepare_boot(installation),
+                    call._configure_boot_branding(installation),
+                    call._activate_theme(installation),
+                    call._install_desktop_packages(installation),
+                    call._ensure_hardware_defaults(installation),
+                    call._provision(installation),
+                    call.installation.arch_chroot("/usr/local/bin/02os-check-desktop"),
+                ])
+                if signed:
+                    expected.append(call.installation.arch_chroot("/usr/local/bin/02os-check-runtime"))
+                else:
+                    expected.append(call._install_browsers(installation))
+                expected.append(call._activate_theme(installation))
+                expected.append(call.installation.arch_chroot("/usr/local/bin/02os-check-installed-session"))
+                self.assertEqual(trace.mock_calls, expected)
 
     def test_installer_defaults_preselect_gnome_network_audio_and_bluetooth(self):
         defaults = json.loads(INSTALLER_DEFAULTS.read_text())

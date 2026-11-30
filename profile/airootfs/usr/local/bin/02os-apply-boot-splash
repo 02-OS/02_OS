@@ -38,33 +38,110 @@ fi
 
 rewrite_preset() {
   local preset="$1"
-  local tmp key body line
   if [[ -L "${preset}" || ! -f "${preset}" ]]; then
     echo "02os-apply-boot-splash: refusing non-regular preset ${preset}" >&2
     exit 1
   fi
-  tmp="$(mktemp "${preset}.02os.XXXXXX")"
-  while IFS= read -r line || [[ -n "${line}" ]]; do
-    line="${line//${arch_splash}/${splash_path}}"
-    if [[ "${line}" =~ ^([A-Za-z0-9_]*options)=\"(.*)\"[[:space:]]*$ ]]; then
-      key="${BASH_REMATCH[1]}"
-      body="${BASH_REMATCH[2]}"
-      if [[ "${body}" != *"--splash"* ]]; then
-        if [[ -n "${body}" ]]; then
-          body="${body} --splash ${splash_path}"
-        else
-          body="--splash ${splash_path}"
-        fi
-      fi
-      line="${key}=\"${body}\""
-    fi
-    printf '%s\n' "${line}"
-  done < "${preset}" > "${tmp}"
-  mv -f -- "${tmp}" "${preset}"
-  if grep -q "${arch_splash}" -- "${preset}"; then
-    echo "02os-apply-boot-splash: ${preset} still names the Arch splash" >&2
-    exit 1
-  fi
+  python3 - "$preset" "$splash_path" "$arch_splash" <<'PY'
+import pathlib
+import re
+import sys
+
+path, splash, arch = sys.argv[1:]
+original = pathlib.Path(path).read_text(encoding="utf-8")
+assignment = re.compile(r"^([A-Za-z0-9_]+)=(.*)$")
+commented_fallback = re.compile(r"^#\s*(fallback_(?:config|image|uki|options|microcode)=)")
+
+
+def quoted(value):
+    return '"' + value.strip().strip('"').strip("'") + '"'
+
+
+lines = []
+for raw in original.splitlines():
+    text = raw.replace(arch, splash)
+    match = commented_fallback.match(text.strip())
+    if match:
+        indent = text[: len(text) - len(text.lstrip())]
+        text = indent + match.group(1) + text.strip()[match.end():]
+    lines.append(text)
+
+active = {}
+for text in lines:
+    stripped = text.strip()
+    if stripped.startswith("#"):
+        continue
+    match = assignment.match(stripped)
+    if match:
+        active[match.group(1)] = match.group(2).strip().strip('"').strip("'")
+
+for key, value in list(active.items()):
+    if not key.endswith("options") or "--splash" in value:
+        continue
+    updated = (value + " --splash " + splash).strip()
+    lines = [
+        f"{key}={quoted(updated)}" if line.strip().startswith(key + "=") else line
+        for line in lines
+    ]
+    active[key] = updated
+
+rewritten = []
+for text in lines:
+    stripped = text.strip()
+    if stripped.startswith("PRESETS=") and "fallback" not in stripped and "default" in stripped:
+        text = stripped[:-1].rstrip() + " 'fallback')"
+        if not text.startswith("PRESETS=("):
+            text = stripped
+    rewritten.append(text)
+lines = rewritten
+
+def ensure(key, value):
+    if key in active:
+        return
+    lines.append(f"{key}={quoted(value)}")
+    active[key] = value
+
+default_uki = active.get("default_uki", "")
+if default_uki:
+    fallback_uki = active.get("fallback_uki", "")
+    if not fallback_uki or fallback_uki == default_uki:
+        if default_uki.endswith(".efi"):
+            fallback_uki = default_uki[:-4] + "-fallback.efi"
+        else:
+            fallback_uki = default_uki + "-fallback"
+        if "fallback_uki" in active:
+            lines = [
+                f"fallback_uki={quoted(fallback_uki)}" if line.strip().startswith("fallback_uki=") else line
+                for line in lines
+            ]
+            active["fallback_uki"] = fallback_uki
+        else:
+            ensure("fallback_uki", fallback_uki)
+    default_image = active.get("default_image", "")
+    if default_image and "fallback_image" not in active:
+        suffix = ".img" if default_image.endswith(".img") else ""
+        stem = default_image[:-4] if suffix else default_image
+        ensure("fallback_image", stem + "-fallback" + suffix)
+    options = active.get("fallback_options", "")
+    if "-S autodetect" not in options:
+        options = ("-S autodetect " + options).strip()
+    if "--splash" not in options:
+        options = (options + " --splash " + splash).strip()
+    if "fallback_options" in active:
+        lines = [
+            f"fallback_options={quoted(options)}" if line.strip().startswith("fallback_options=") else line
+            for line in lines
+        ]
+    else:
+        ensure("fallback_options", options)
+
+text = "\n".join(lines)
+if original.endswith("\n") or text:
+    text += "\n"
+pathlib.Path(path).write_text(text, encoding="utf-8")
+if arch in text:
+    raise SystemExit(f"02os-apply-boot-splash: {path} still names the Arch splash")
+PY
 }
 
 for preset in "${presets[@]}"; do

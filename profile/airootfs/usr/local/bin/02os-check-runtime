@@ -1,6 +1,5 @@
 #!/usr/bin/env bash
-# Refuse an image whose agent binaries are missing, do not match
-# SOURCE_REVISION, or were not stamped by ./build.sh.
+# Verify the staged or packaged agent files against their provenance.
 set -euo pipefail
 
 root="${1:-/}"
@@ -17,7 +16,6 @@ fail() {
 }
 
 [[ -f "${prov}" && ! -L "${prov}" ]] || fail "agent provenance ${prov} is missing"
-[[ -f "${stamp}" && ! -L "${stamp}" ]] || fail "build stamp ${stamp} is missing"
 [[ -f "${bin}" && ! -L "${bin}" ]] || fail "staged ${bin} is missing"
 [[ -f "${daemon}" && ! -L "${daemon}" ]] || fail "staged ${daemon} is missing"
 if [[ ! -L "${alias}" ]] || [[ "$(readlink -- "${alias}")" != "02" ]]; then
@@ -29,12 +27,19 @@ field() {
   awk -F= -v key="${key}" '$1 == key { print substr($0, length(key) + 2); exit }' "${file}"
 }
 
-built_by="$(field "${stamp}" built_by)"
-[[ "${built_by}" == "build.sh" ]] || fail "build stamp was not written by ./build.sh"
-
-stamp_rev="$(field "${stamp}" revision)"
 prov_rev="$(field "${prov}" revision)"
-[[ -n "${stamp_rev}" && "${stamp_rev}" == "${prov_rev}" ]] || fail "build stamp revision does not match SOURCE_REVISION"
+if pacman --root "$root" -Q 02os-agent-runtime >/dev/null 2>&1; then
+  [[ "$prov_rev" =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]] || fail "packaged runtime revision is invalid"
+  owned="$(pacman --root "$root" -Qlq 02os-agent-runtime)"
+  for path in usr/bin/02 usr/bin/02agent usr/bin/02-agentd usr/lib/02-agent/SOURCE_REVISION; do
+    grep -Fxq "/$path" <<< "$owned" || fail "$path is missing from runtime package ownership"
+  done
+else
+  [[ -f "${stamp}" && ! -L "${stamp}" ]] || fail "build stamp ${stamp} is missing"
+  [[ "$(field "${stamp}" built_by)" == "build.sh" ]] || fail "build stamp was not written by ./build.sh"
+  stamp_rev="$(field "${stamp}" revision)"
+  [[ -n "${stamp_rev}" && "${stamp_rev}" == "${prov_rev}" ]] || fail "build stamp revision does not match SOURCE_REVISION"
+fi
 
 expect_02="$(field "${prov}" sha256_02)"
 if [[ -z "${expect_02}" ]]; then

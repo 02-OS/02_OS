@@ -7,6 +7,27 @@ only these checked-in PKGBUILDs, using unprivileged `makepkg` in an Arch contain
 It does not install APT, execute Debian maintainer scripts, or install browsers
 on the host.
 
+## Build artifacts for the signed 02_OS repository
+
+Run the package builder with a new or empty output directory.
+
+```bash
+./scripts/build-browser-packages.sh --package-only --output .cache/release-browsers
+```
+
+This produces the `google-chrome` and `brave-bin` pacman archives and
+`browser-manifest.json`. The builder checks the native package versions against
+the verified vendor manifest and records the archive checksums. The
+`vendor_sources` entries record the upstream versions, signed metadata hashes,
+and trusted vendor key fingerprints.
+
+Use the two manifest-listed archives as inputs to the signed 02_OS repository.
+Keep the manifest as build provenance. Sign and test both archives before
+promotion, and promote those same bytes. Keep the legacy image-only repository
+out of installed Pacman configuration.
+
+## Legacy image-only repository
+
 Outputs in `.cache/browser-repo` are `google-chrome-*.pkg.tar.zst`,
 `brave-bin-*.pkg.tar.zst`, `02os-browsers.db`, its archive, and `manifest.json`.
 Mount that directory as `/browser-repo` for an image-build-only pacman repository:
@@ -39,10 +60,10 @@ The package names are `google-chrome` and `brave-bin`; their desktop IDs are
 binaries retain mode 4755, and launchers do not disable sandboxing. Debian APT
 configuration, cron jobs, and maintainer scripts are omitted.
 
-These local packages do not create an online pacman update service. Re-run this
-builder and install the resulting packages to update an existing system, or
-publish a separately managed signed pacman repository. The build will always
-resolve fresh stable metadata; an existing installed image is a fixed snapshot.
+An installed image with the legacy browser packages receives future browser
+versions after joining the signed 02_OS Pacman repository. Package names stay
+the same so Pacman can upgrade the existing packages while retaining browser
+data in users' home directories.
 
 During image customization, `02os-install-browsers --verify-only` checks the
 pacstrap-installed versions without another package transaction, mirrors, or

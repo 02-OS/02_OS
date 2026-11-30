@@ -115,14 +115,12 @@ Both browsers are native, preinstalled applications with matching 02-OS icons.
 Each image build resolves the latest stable vendor packages, verifies their
 signed repository metadata and downloads, and records the exact versions in
 `/usr/local/share/02os/browser-repo/manifest.json`. The installer uses those same
-packages for the installed desktop. Browser updates enter through a new image
-build; the build-time manifest records a snapshot rather than promising that an
-old image remains current. See [browser packaging](scripts/browser-packages/README.md).
-Image customization only verifies the browsers already installed by pacstrap.
-The installer stages browser archives only when the target needs them and
-removes that staged payload after success, retaining the version manifest.
-These effects ship in new builds from this source. The previously tested
-`2026.10.01` ISO predates them; pushing source changes does not update an existing ISO.
+packages for the installed desktop. The legacy image path updates browsers by
+building a new image. A local signed Pacman repository can now deliver Chrome,
+Brave, the agent runtime and first-party desktop packages separately. The
+[package update workflow](docs/PACKAGE_UPDATES.md) covers testing that path on an
+existing installation and building an ISO from the same packages. Production
+publication and installed-image release verification are pending.
 
 ---
 
@@ -206,7 +204,11 @@ Pop Shell's conflicting Super+L focus alias is disabled, including after extensi
 
 ## Building
 
-`./build.sh` is the only supported way to build a 02_OS image. It compiles the agent runtime, checks that the staged `02` and `02-agentd` binaries match that build, and then runs the image build in Docker. The agent binaries are not in git. A manual `mkarchiso` of this profile is not a 02_OS image: the image build refuses agent binaries that were not just stamped by `./build.sh`.
+`./build.sh` is the only supported 02_OS image build entry point. By default it
+compiles and verifies the staged runtime. With a verified signed generation it
+uses the prebuilt packages and checks the runtime's package ownership and
+binary provenance. See [package updates](docs/PACKAGE_UPDATES.md) for the
+signed build variables.
 
 Builds sharing a checkout or work directory are serialized. Each build copies the prepared profile
 into its owned work directory, excludes host Python bytecode, and mounts that
@@ -246,7 +248,9 @@ Accelerated rendering in QEMU:
 
 ## Install
 
-From the live desktop, launch **Install 02_OS**. That starts `archinstall` with the 02_OS plugin. Choose the GNOME desktop profile. The plugin copies the 02 desktop profile, agent binaries, user daemon, and branding onto the new system after the base install and again after the desktop packages are installed.
+From the live desktop, launch **Install 02_OS**. That starts `archinstall` with the 02_OS plugin. Choose the GNOME desktop profile. Images built from a signed package generation
+install that generation's packages and then apply the remaining system defaults.
+Legacy images provision these components from the live overlay.
 
 The installer guides you through partitioning, username creation, and bootloader configuration.
 The installed desktop omits the live-only installer shortcut. Live boot does

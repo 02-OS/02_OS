@@ -87,6 +87,16 @@ def check_appearance(root):
     return variant
 
 
+def _active_assignment(text, key):
+    prefix = key + "="
+    for raw in text.splitlines():
+        stripped = raw.strip()
+        if stripped.startswith("#") or not stripped.startswith(prefix):
+            continue
+        return stripped[len(prefix):].strip().strip('"').strip("'")
+    return ""
+
+
 def check_boot_splash(root):
     splash = root / SPLASH
     if not splash.is_file() or splash.is_symlink():
@@ -106,6 +116,14 @@ def check_boot_splash(root):
         # splash, and that splash must not be the Arch bitmap.
         if "_options=" in text and "--splash" not in text:
             raise ValueError(f"{preset.name} does not name a splash")
+        default_uki = _active_assignment(text, "default_uki")
+        if default_uki:
+            fallback_uki = _active_assignment(text, "fallback_uki")
+            if not fallback_uki or fallback_uki == default_uki:
+                raise ValueError(f"{preset.name} has no separate fallback UKI")
+            fallback_options = _active_assignment(text, "fallback_options") or ""
+            if "-S autodetect" not in fallback_options:
+                raise ValueError(f"{preset.name} fallback is not built without autodetect")
     return f"splash-presets:{len(presets)}"
 
 

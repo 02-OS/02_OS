@@ -17,6 +17,13 @@ INSTALLED_PACKAGES = "/usr/local/share/02os/installed-packages.txt"
 # does not read this list.
 DEVELOPER_PACKAGES = "/usr/local/share/02os/developer-packages.txt"
 DEVELOPER_FLAG = "O2OS_DEVELOPER"
+SIGNED_REPOSITORY = "/usr/local/share/02os/signed-repo/release.json"
+
+
+def _has_signed_repository():
+    from pathlib import Path
+
+    return Path(SIGNED_REPOSITORY).is_file()
 
 
 def _read_installed_packages(path):
@@ -51,6 +58,12 @@ class Plugin:
         # Plymouth owns /etc/plymouth/plymouthd.conf. Install it before the
         # provisioner writes our configuration, avoiding an unowned-file conflict.
         installation.add_additional_packages(["plymouth"])
+        if _has_signed_repository():
+            import subprocess
+
+            subprocess.check_call([
+                "/usr/local/bin/02os-install-signed-packages", str(installation.target),
+            ])
         self._provision(installation)
         self._prepare_boot(installation)
         self._configure_boot_branding(installation)
@@ -64,7 +77,10 @@ class Plugin:
         # The desktop and its official dependencies are installed by this point.
         # Run inside the target so browser payloads and dependency transactions
         # cannot accidentally install into the live system instead.
-        self._install_browsers(installation)
+        if _has_signed_repository():
+            installation.arch_chroot("/usr/local/bin/02os-check-runtime")
+        else:
+            self._install_browsers(installation)
         self._activate_theme(installation)
         installation.arch_chroot("/usr/local/bin/02os-check-installed-session")
 
@@ -339,7 +355,10 @@ class Plugin:
             and getattr(installation, "_02os_provisioned_target", None) == target
         ):
             return
-        subprocess.check_call(["/usr/local/bin/02os-provision", target])
+        command = ["/usr/local/bin/02os-provision"]
+        if _has_signed_repository():
+            command.append("--packaged")
+        subprocess.check_call([*command, target])
         if os_release.is_file() and dconf_db.is_file():
             installation._02os_provisioned_target = target
 

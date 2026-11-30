@@ -19,9 +19,8 @@ Keep "Use Network Manager (default backend)" for Network configuration (do NOT
 choose "Copy ISO network configuration", which only handles iwd/networkd).
 Pass --developer to also install the developer package list. That list is not
 installed otherwise.
-After the base system is installed, and again after the desktop packages
-are installed, the 02_OS provisioner copies the 02 desktop profile, agent
-binaries, user daemon, and branding into the new system.
+The installer applies the 02_OS desktop, branding, and agent runtime.
+A signed package image uses the packages included in its release generation.
 EOF
 
 developer=0

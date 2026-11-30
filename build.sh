@@ -7,7 +7,15 @@ PROFILE_DIR="${SCRIPT_DIR}/profile"
 OUT_DIR="${SCRIPT_DIR}/out"
 # /tmp is often a small tmpfs. Keep the rootfs work tree on disk.
 WORK_DIR="${WORK_DIR:-/var/tmp/02_OS-build-work}"
-PACMAN_CACHE_DIR="${PACMAN_CACHE_DIR:-/var/cache/pacman/pkg}"
+signed_generation="${OS02_SIGNED_GENERATION:-}"
+if [[ -n "${signed_generation}" ]]; then
+  # A legacy browser build can leave an unsigned archive under a name that
+  # appears in the signed repository. Keep the build caches separate.
+  PACMAN_CACHE_DIR="${PACMAN_CACHE_DIR:-${SCRIPT_DIR}/.cache/signed-iso-pacman}"
+  mkdir -p -- "${PACMAN_CACHE_DIR}"
+else
+  PACMAN_CACHE_DIR="${PACMAN_CACHE_DIR:-/var/cache/pacman/pkg}"
+fi
 BROWSER_REPO_DIR="${SCRIPT_DIR}/.cache/browser-repo"
 MIN_FREE_GB="${MIN_FREE_GB:-20}"
 
@@ -46,20 +54,30 @@ if [[ ! -d "${PACMAN_CACHE_DIR}" ]]; then
   mkdir -p "${PACMAN_CACHE_DIR}"
 fi
 
-# ./build.sh is the only supported image build. Stage from source, prove the
-# staged binaries match that build, then stamp the tree mkarchiso will copy.
-echo "Building and staging 02 Agent Runtime (02, 02agent, 02-agentd)..."
-"${SCRIPT_DIR}/scripts/build-agent-runtime.sh"
-"${SCRIPT_DIR}/scripts/verify-staged-runtime.sh"
-echo "Building the latest stable Chrome and Brave packages..."
-"${SCRIPT_DIR}/scripts/build-browser-packages.sh"
-python3 "${SCRIPT_DIR}/scripts/stage-browser-repo.py" "${BROWSER_REPO_DIR}"
+revision="$(git -C "${SCRIPT_DIR}" rev-parse HEAD)"
+if [[ -n "${signed_generation}" ]]; then
+  : "${OS02_SIGNING_PUBLIC_KEY:?Set the authenticated package-signing public key path}"
+  : "${OS02_SIGNING_FINGERPRINT:?Set the independently authenticated full fingerprint}"
+else
+  echo "Building and staging 02 Agent Runtime (02, 02agent, 02-agentd)..."
+  "${SCRIPT_DIR}/scripts/build-agent-runtime.sh"
+  "${SCRIPT_DIR}/scripts/verify-staged-runtime.sh"
+  echo "Building the latest stable Chrome and Brave packages..."
+  "${SCRIPT_DIR}/scripts/build-browser-packages.sh"
+  python3 "${SCRIPT_DIR}/scripts/stage-browser-repo.py" "${BROWSER_REPO_DIR}"
+fi
 BUILD_PROFILE_DIR="$(python3 "${SCRIPT_DIR}/scripts/prepare-build-profile.py" "${PROFILE_DIR}" "${WORK_DIR}")"
 mkdir -p "${BUILD_PROFILE_DIR}/airootfs/usr/local/share/02os"
 cp "${WORK_DIR}/source-manifest.json" "${BUILD_PROFILE_DIR}/airootfs/usr/local/share/02os/source-manifest.json"
-revision="$(git -C "${SCRIPT_DIR}" rev-parse HEAD)"
-printf 'built_by=build.sh\nrevision=%s\n' "${revision}" \
-  > "${BUILD_PROFILE_DIR}/airootfs/usr/lib/02-agent/BUILD_STAMP"
+if [[ -n "${signed_generation}" ]]; then
+  python3 "${SCRIPT_DIR}/scripts/prepare-signed-iso-profile.py" "${BUILD_PROFILE_DIR}" \
+    "${signed_generation}" "${OS02_SIGNING_PUBLIC_KEY}" "${OS02_SIGNING_FINGERPRINT}" \
+    --installed-server "${OS02_PACKAGE_SERVER:-}"
+  BROWSER_REPO_DIR="${BUILD_PROFILE_DIR}/airootfs/usr/local/share/02os/signed-repo"
+else
+  printf 'built_by=build.sh\nrevision=%s\n' "${revision}" \
+    > "${BUILD_PROFILE_DIR}/airootfs/usr/lib/02-agent/BUILD_STAMP"
+fi
 MKARCHISO_WORK_DIR="${WORK_DIR}/archiso"
 mkdir -- "${MKARCHISO_WORK_DIR}"
 
@@ -122,6 +140,7 @@ snapshot_existing_isos
 docker run --rm --privileged \
   -e HOST_UID="${HOST_UID}" \
   -e HOST_GID="${HOST_GID}" \
+  -e SIGNED_GENERATION="${signed_generation:+1}" \
   -e MKARCHISO_WORK_DIR="${MKARCHISO_WORK_DIR}" \
   -v "${BUILD_PROFILE_DIR}:/02_OS:ro" \
   -v "${OUT_DIR}:/out" \
@@ -132,6 +151,11 @@ docker run --rm --privileged \
     set -euo pipefail
     trap "chown -R \"${HOST_UID}:${HOST_GID}\" /out \"${MKARCHISO_WORK_DIR}\" 2>/dev/null || true" EXIT
     pacman -Syu --noconfirm archiso
+    if [[ "${SIGNED_GENERATION}" == 1 ]]; then
+      read -r signing_fingerprint < /browser-repo/fingerprint
+      pacman-key --add /browser-repo/signing-key.asc
+      pacman-key --lsign-key "$signing_fingerprint"
+    fi
     mkarchiso -v -w "${MKARCHISO_WORK_DIR}" -o /out /02_OS
     pacman --root "${MKARCHISO_WORK_DIR}/x86_64/airootfs" -Q > "${MKARCHISO_WORK_DIR}/packages.txt"
   '
