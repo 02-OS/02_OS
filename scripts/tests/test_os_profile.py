@@ -303,9 +303,14 @@ class OSProfileTests(unittest.TestCase):
         self.assertEqual(installation._kernel_params, ["root=UUID=installed-root", "quiet", "splash"])
         self.assertEqual(queries, [["arch-chroot", "-S", "/mnt/02os-target",
                                     "/usr/local/bin/02os-install-browsers", "--verify-only"]])
-        self.assertEqual(installation.chroot_calls, ["plymouth-set-default-theme 02-zero-portal",
-                                                     "/usr/local/bin/02os-check-desktop",
-                                                     "plymouth-set-default-theme 02-zero-portal"])
+        self.assertEqual(installation.chroot_calls, [
+            "plymouth-set-default-theme 02-zero-portal",
+            "/usr/local/bin/02os-apply-boot-splash",
+            "/usr/local/bin/02os-check-desktop",
+            "plymouth-set-default-theme 02-zero-portal",
+            "/usr/local/bin/02os-apply-boot-splash",
+            "/usr/local/bin/02os-check-installed-session",
+        ])
         self.assertEqual(installation.initramfs_calls, [["-P"], ["-P"]])
 
     def test_squashfs_zstd_and_zram_stay_as_shipped(self):
@@ -887,6 +892,17 @@ class OSProfileTests(unittest.TestCase):
         dconf = source / "etc/dconf/db/local.d/00-02os"
         dconf.parent.mkdir(parents=True)
         dconf.write_bytes((OVERLAY / "etc/dconf/db/local.d/00-02os").read_bytes())
+        for rel in (
+            "etc/dconf/db/local.d/10-variant",
+            "etc/02os/appearance",
+            "usr/share/02os/boot-splash.bmp",
+            "usr/local/bin/02os-apply-boot-splash",
+            "usr/local/bin/02os-check-installed-session",
+            "usr/share/libalpm/hooks/50-02os-boot-splash.hook",
+        ):
+            destination = source / rel
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(OVERLAY / rel, destination)
         (source / "etc/dconf/profile").mkdir(parents=True)
         (source / "etc/dconf/profile/user").write_text("user-db:user\nsystem-db:local\n")
         (source / "etc/dconf/db/local").write_bytes(b"db")

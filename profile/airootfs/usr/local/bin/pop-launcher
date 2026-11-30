@@ -40,8 +40,9 @@ def application_dirs():
         if not entry:
             continue
         root = Path(entry)
+        # Freedesktop application entries live under applications/. Scanning the
+        # data root walks icons, themes, and unrelated .desktop files on first open.
         add(root / "applications")
-        add(root)
     add(Path("/usr/share/applications"))
     return dirs
 

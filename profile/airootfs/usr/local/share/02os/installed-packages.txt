@@ -10,6 +10,7 @@ brightnessctl
 capitaine-cursors
 dosfstools
 exfatprogs
+fwupd
 git
 inter-font
 iw

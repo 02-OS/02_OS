@@ -69,8 +69,16 @@ class InstalledBootTests(unittest.TestCase):
         self.plugin._provision = Mock(side_effect=lambda _target: events.append("copy-theme"))
         self.plugin._install_browsers = Mock(side_effect=lambda _target: events.append("install-browsers"))
         target.add_additional_packages.side_effect = lambda _packages: events.append("install-package")
-        target.arch_chroot.side_effect = lambda command: events.append(
-            "check-desktop" if command.endswith("02os-check-desktop") else "select-theme")
+        def label(command):
+            if command.endswith("02os-check-desktop"):
+                return "check-desktop"
+            if command.endswith("02os-check-installed-session"):
+                return "check-session"
+            if command.endswith("02os-apply-boot-splash"):
+                return "apply-splash"
+            return "select-theme"
+
+        target.arch_chroot.side_effect = lambda command: events.append(label(command))
 
         def generate(flags):
             self.assertEqual(flags, ["-P"])
@@ -82,13 +90,17 @@ class InstalledBootTests(unittest.TestCase):
         target.mkinitcpio.side_effect = generate
         self.plugin.on_install(target)
         # archinstall generates the bootloader after on_install returns.
-        self.assertEqual(events, ["install-package", "copy-theme", "select-theme", "regenerate-image"])
+        self.assertEqual(events, ["install-package", "copy-theme", "select-theme", "apply-splash", "regenerate-image"])
         target.add_additional_packages.assert_called_once_with(["plymouth"])
         self.plugin.on_genfstab(target)
-        self.assertEqual(events[-6:], ["install-package", "copy-theme", "check-desktop", "install-browsers", "select-theme", "regenerate-image"])
+        self.assertEqual(events[-8:], [
+            "install-package", "copy-theme", "check-desktop", "install-browsers",
+            "select-theme", "apply-splash", "regenerate-image", "check-session",
+        ])
         desktop = self.module._read_installed_packages(self.module.INSTALLED_PACKAGES)
         self.assertEqual(target.add_additional_packages.call_args.args, (desktop,))
-        self.assertEqual(target.arch_chroot.call_args.args, ("plymouth-set-default-theme 02-zero-portal",))
+        self.assertEqual(target.arch_chroot.call_args_list[-2].args, ("/usr/local/bin/02os-apply-boot-splash",))
+        self.assertEqual(target.arch_chroot.call_args.args, ("/usr/local/bin/02os-check-installed-session",))
 
     def test_developer_packages_are_absent_unless_the_flag_is_set(self):
         target = self.installation(["base", "udev", "kms", "filesystems"])

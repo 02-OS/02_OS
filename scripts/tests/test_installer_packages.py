@@ -139,7 +139,7 @@ class InstallerPackageTests(unittest.TestCase):
                 func = stmt.value.func
                 if isinstance(func, ast.Attribute):
                     calls.append(func.attr)
-        self.assertEqual(calls, ["_install_desktop_packages", "_ensure_hardware_defaults", "_provision", "arch_chroot", "_install_browsers", "_activate_theme"])
+        self.assertEqual(calls, ["_install_desktop_packages", "_ensure_hardware_defaults", "_provision", "arch_chroot", "_install_browsers", "_activate_theme", "arch_chroot"])
         install_calls = []
         for stmt in functions["on_install"].body:
             if isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Call):
@@ -334,6 +334,17 @@ class InstalledLauncherTests(unittest.TestCase):
         (source / "etc/dconf/profile").mkdir(parents=True, exist_ok=True)
         (source / "etc/dconf/profile/user").write_text("user-db:user\nsystem-db:local\n")
         (source / "etc/dconf/db/local").write_bytes(b"stale-compiled-db-with-02os-install.desktop")
+        for rel in (
+            "etc/dconf/db/local.d/10-variant",
+            "etc/02os/appearance",
+            "usr/share/02os/boot-splash.bmp",
+            "usr/local/bin/02os-apply-boot-splash",
+            "usr/local/bin/02os-check-installed-session",
+            "usr/share/libalpm/hooks/50-02os-boot-splash.hook",
+        ):
+            destination = source / rel
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            destination.write_bytes((OVERLAY / rel).read_bytes())
         service = source / "usr/lib/systemd/user/02-agentd.service"
         service.parent.mkdir(parents=True)
         service.write_text("[Service]\n")

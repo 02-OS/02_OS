@@ -20,6 +20,8 @@ const box = new Gtk.Box({
 
 const label = new Gtk.Label({
     label: [
+        "Super + /            Search applications",
+        "Super + A            App grid",
         "Super + Y            Toggle tiling",
         "Super + G            Toggle floating",
         "Super + Left/Right   Focus window left or right",

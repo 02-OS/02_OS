@@ -1,0 +1,19 @@
+# Appearance variant 02, from https://github.com/02-OS/appearance tree 02/dconf.
+# dock-fixed=false is required: Dash to Dock forces autohide off while dock-fixed is true.
+# Variant 02 also binds Super+Up to maximize. That binding is omitted here so
+# Pop Shell focus and the published Super+M / Super+, shortcuts stay in place.
+# The top panel is not a dock: dock-position stays BOTTOM and the base clock stays.
+
+[org/gnome/desktop/wm/preferences]
+button-layout='close,minimize,maximize:'
+
+[org/gnome/shell/extensions/dash-to-dock]
+dock-position='BOTTOM'
+dock-fixed=false
+extend-height=false
+autohide=true
+dash-max-icon-size=56
+always-center-icons=true
+running-indicator-style='DOTS'
+min-alpha=0.20
+max-alpha=0.72
