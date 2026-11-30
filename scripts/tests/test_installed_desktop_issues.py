@@ -150,6 +150,37 @@ class InstalledDesktopIssueTests(unittest.TestCase):
             self.assertEqual(self.session.check_boot_splash(root), "splash-presets:3")
             self.assertEqual(self.session.check_boot_splash(root), "splash-presets:3")
 
+    def test_commented_fallback_uki_becomes_a_separate_recovery_entry(self):
+        commented = """\
+PRESETS=('default')
+default_uki="/efi/EFI/Linux/arch-linux.efi"
+default_image="/boot/initramfs-linux.img"
+default_options="--splash /usr/share/systemd/bootctl/splash-arch.bmp"
+#fallback_uki="/efi/EFI/Linux/arch-linux-fallback.efi"
+#fallback_options="-S autodetect --splash /usr/share/systemd/bootctl/splash-arch.bmp"
+"""
+        with tempfile.TemporaryDirectory(prefix="02os-fallback-") as tmp:
+            root = Path(tmp)
+            splash = root / "usr/share/02os/boot-splash.bmp"
+            splash.parent.mkdir(parents=True)
+            shutil.copyfile(OVERLAY / "usr/share/02os/boot-splash.bmp", splash)
+            preset = root / "etc/mkinitcpio.d/linux.preset"
+            preset.parent.mkdir(parents=True)
+            preset.write_text(commented)
+            for _ in range(2):
+                result = subprocess.run([str(SPLASH_SCRIPT), str(root)], text=True, capture_output=True, timeout=10)
+                self.assertEqual(result.returncode, 0, result.stderr)
+            text = preset.read_text()
+            self.assertIn("PRESETS=('default' 'fallback')", text)
+            self.assertNotIn("splash-arch.bmp", text)
+            self.assertIn('fallback_uki="/efi/EFI/Linux/arch-linux-fallback.efi"', text)
+            self.assertIn("-S autodetect", text)
+            self.assertNotIn("\n#fallback_", text)
+            first = text
+            subprocess.run([str(SPLASH_SCRIPT), str(root)], check=True, timeout=10)
+            self.assertEqual(preset.read_text(), first)
+            self.assertEqual(self.session.check_boot_splash(root), "splash-presets:1")
+
     def test_live_archiso_preset_is_not_a_uki_splash(self):
         live = (OVERLAY / "etc/mkinitcpio.d/linux.preset").read_text()
         self.assertNotIn("splash-arch.bmp", live)

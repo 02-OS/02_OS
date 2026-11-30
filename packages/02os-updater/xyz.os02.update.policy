@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE policyconfig PUBLIC "-//freedesktop//DTD PolicyKit Policy Configuration 1.0//EN"
+ "http://www.freedesktop.org/standards/PolicyKit/1/policyconfig.dtd">
+<policyconfig>
+  <vendor>02_OS</vendor>
+  <vendor_url>https://github.com/02-OS/02_OS</vendor_url>
+  <action id="xyz.os02.update.check">
+    <description>Check for 02_OS system updates</description>
+    <message>Authentication is required to check for system updates</message>
+    <defaults>
+      <allow_any>no</allow_any>
+      <allow_inactive>no</allow_inactive>
+      <allow_active>yes</allow_active>
+    </defaults>
+  </action>
+  <action id="xyz.os02.update.download">
+    <description>Download 02_OS system updates</description>
+    <message>Administrator authentication is required to download system updates</message>
+    <defaults>
+      <allow_any>no</allow_any>
+      <allow_inactive>no</allow_inactive>
+      <allow_active>auth_admin</allow_active>
+    </defaults>
+  </action>
+  <action id="xyz.os02.update.install">
+    <description>Install the approved 02_OS system update</description>
+    <message>Administrator authentication is required to install system updates</message>
+    <defaults>
+      <allow_any>no</allow_any>
+      <allow_inactive>no</allow_inactive>
+      <allow_active>auth_admin</allow_active>
+    </defaults>
+  </action>
+</policyconfig>

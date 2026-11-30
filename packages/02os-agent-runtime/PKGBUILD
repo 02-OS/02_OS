@@ -1,0 +1,52 @@
+pkgname=02os-agent-runtime
+pkgver=0
+pkgrel=1
+pkgdesc='02_OS repository intelligence CLI and per-user daemon'
+arch=('x86_64')
+url='https://github.com/02-OS/02_OS'
+license=('GPL-3.0-or-later')
+depends=('glibc' 'gcc-libs' 'zlib' 'systemd' 'bash' 'coreutils')
+makedepends=('cargo' 'pkgconf')
+options=('!strip' '!debug' '!lto')
+source=('02os-source.tar.gz')
+sha256sums=('REPLACED_BY_SOURCE_SHA256')
+
+prepare() {
+    cd "$srcdir/02os-source/components/02-agent"
+    cargo fetch --locked --target x86_64-unknown-linux-gnu
+}
+
+build() {
+    cd "$srcdir/02os-source/components/02-agent"
+    CARGO_TARGET_DIR="$srcdir/target" cargo build --frozen --release --bins
+}
+
+check() {
+    cd "$srcdir/02os-source/components/02-agent"
+    CARGO_TARGET_DIR="$srcdir/target" cargo test --frozen
+}
+
+package() {
+    local overlay="$srcdir/02os-source/profile/airootfs"
+    local lib="$pkgdir/usr/lib/02-agent"
+    local bin="$pkgdir/usr/bin"
+    local revision worktree_build sha_cli sha_daemon
+    install -Dm755 "$srcdir/target/release/02" "$bin/02"
+    install -Dm755 "$srcdir/target/release/02-agentd" "$bin/02-agentd"
+    strip --strip-unneeded "$bin/02" "$bin/02-agentd"
+    ln -s 02 "$bin/02agent"
+    install -Dm755 "$overlay/usr/lib/02-agent/prepare-storage.sh" "$lib/prepare-storage.sh"
+    install -Dm755 "$overlay/usr/lib/systemd/user-generators/02-agent-storage" \
+        "$pkgdir/usr/lib/systemd/user-generators/02-agent-storage"
+    install -Dm644 "$overlay/usr/lib/systemd/user/02-agentd.service" \
+        "$pkgdir/usr/lib/systemd/user/02-agentd.service"
+    install -d "$pkgdir/usr/lib/systemd/user/default.target.wants"
+    ln -s ../02-agentd.service "$pkgdir/usr/lib/systemd/user/default.target.wants/02-agentd.service"
+
+    read -r revision < "$srcdir/02os-source/SOURCE_COMMIT"
+    read -r worktree_build < "$srcdir/02os-source/WORKTREE_BUILD"
+    sha_cli="$(sha256sum "$bin/02")"
+    sha_daemon="$(sha256sum "$bin/02-agentd")"
+    printf 'revision=%s\nworktree_build=%s\nsource_archive_sha256=%s\nsha256=%s\nsha256_02=%s\nsha256_02_agentd=%s\n' \
+        "$revision" "$worktree_build" "${sha256sums[0]}" "${sha_cli%% *}" "${sha_cli%% *}" "${sha_daemon%% *}" > "$lib/SOURCE_REVISION"
+}

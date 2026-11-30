@@ -1,0 +1,64 @@
+pkgname=02os-desktop
+pkgver=0
+pkgrel=1
+pkgdesc='02_OS GNOME first-party extensions, visual assets and desktop defaults'
+arch=('any')
+url='https://github.com/02-OS/02_OS'
+license=('LicenseRef-02OS')
+depends=('dconf' 'gnome-shell' 'gtk3' 'plymouth' 'zram-generator')
+makedepends=('glib2')
+install=02os-desktop.install
+backup=(
+    'etc/dconf/db/local.d/00-02os'
+    'etc/dconf/db/local.d/10-variant'
+    'etc/02os/appearance'
+    'etc/dconf/db/gdm.d/00-02os-branding'
+    'etc/dconf/profile/user'
+    'etc/dconf/profile/gdm'
+    'etc/sysctl.d/99-02os-performance.conf'
+    'etc/systemd/zram-generator.conf'
+)
+source=('02os-source.tar.gz')
+sha256sums=('REPLACED_BY_SOURCE_SHA256')
+
+check() {
+    local dir
+    for dir in "$srcdir/02os-source/profile/airootfs/usr/share/gnome-shell/extensions/"*@02os/schemas; do
+        if [[ -d "$dir" ]]; then
+            glib-compile-schemas --strict --dry-run "$dir"
+        fi
+    done
+}
+
+package() {
+    local overlay="$srcdir/02os-source/profile/airootfs"
+    local path dir
+    for path in "${backup[@]}" \
+        usr/lib/tmpfiles.d/02os-zero-portal.conf \
+        usr/share/libalpm/hooks/50-02os-boot-splash.hook \
+        usr/share/icons/hicolor/scalable/apps/02os-logo.svg \
+        usr/share/pixmaps/02os-logo.svg \
+        usr/share/02os/boot-splash.bmp; do
+        install -Dm644 "$overlay/$path" "$pkgdir/$path"
+    done
+    for path in usr/local/bin/02os-apply-boot-splash usr/local/bin/02os-check-installed-session; do
+        install -Dm755 "$overlay/$path" "$pkgdir/$path"
+    done
+    for path in usr/share/icons/02-OS usr/share/backgrounds/02os \
+        usr/share/plymouth/themes/02-zero-portal \
+        usr/share/gnome-shell/extensions/{02-zero-portal,02-index-phase,02-agent-status}@02os; do
+        install -d "$pkgdir/$path"
+        # Input is a clean Git archive. Generated caches are recreated below.
+        cp -a "$overlay/$path/." "$pkgdir/$path/"
+    done
+    find "$pkgdir/usr/share" -type f \( -name gschemas.compiled -o -name icon-theme.cache \) -delete
+    for dir in "$pkgdir/usr/share/gnome-shell/extensions/"*@02os/schemas; do
+        if [[ -d "$dir" ]]; then
+            glib-compile-schemas --strict "$dir"
+        fi
+    done
+    # The installer is present only in the live environment.
+    sed -i "s/'02os-install.desktop',[[:space:]]*//;s/,[[:space:]]*'02os-install.desktop'//" \
+        "$pkgdir/etc/dconf/db/local.d/00-02os"
+    ! grep -q '02os-install.desktop' "$pkgdir/etc/dconf/db/local.d/00-02os"
+}

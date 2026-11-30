@@ -1,0 +1,5 @@
+[D-BUS Service]
+Name=xyz.OS02.Updater
+Exec=/usr/bin/false
+User=root
+SystemdService=02os-updater.service

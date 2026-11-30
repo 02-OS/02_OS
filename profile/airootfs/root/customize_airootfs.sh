@@ -45,9 +45,24 @@ install_02os_identity() {
 /usr/local/bin/02os-check-desktop --installer
 
 echo "==> Verifying preinstalled Chrome and Brave..."
-# mkarchiso has already installed packages.x86_64 with pacstrap. Do not start a
-# second transaction in this chroot, which has no copied build-host keyring.
-/usr/local/bin/02os-install-browsers --verify-only
+if [[ -f /usr/local/share/02os/signed-repo/release.json ]]; then
+  python3 - <<'PYVERIFY'
+import json
+import subprocess
+
+with open("/usr/local/share/02os/signed-repo/release.json") as manifest:
+    for package in json.load(manifest)["packages"]:
+        name, version = package["name"], package["version"]
+        current = subprocess.check_output(["pacman", "-Q", name], text=True).strip()
+        if current != f"{name} {version}":
+            raise SystemExit(f"Signed generation expects {name} {version}; found {current}")
+PYVERIFY
+  # The build-time repository lives only in Docker. Remove any copied config
+  # stanza before the live system uses Pacman.
+  sed -i '/^\[02os\]$/,+2d' /etc/pacman.conf
+else
+  /usr/local/bin/02os-install-browsers --verify-only
+fi
 
 echo "==> Installing the 02_OS identity..."
 install_02os_identity /

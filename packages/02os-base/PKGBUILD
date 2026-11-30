@@ -1,0 +1,13 @@
+pkgname=02os-base
+pkgver=0
+pkgrel=1
+pkgdesc='Essential 02_OS components and supported browsers'
+arch=('any')
+url='https://github.com/02-OS/02_OS'
+license=('LicenseRef-02OS')
+depends=('02os-agent-runtime' '02os-desktop' '02os-updater' 'google-chrome' 'brave-bin')
+
+package() {
+    # Pacman uses the dependency metadata; this package has no payload.
+    :
+}

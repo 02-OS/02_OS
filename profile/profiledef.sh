@@ -32,6 +32,7 @@ file_permissions=(
   ["/usr/local/bin/02os-install"]="0:0:755"
   ["/usr/local/bin/02os-provision"]="0:0:755"
   ["/usr/local/bin/02os-install-browsers"]="0:0:755"
+  ["/usr/local/bin/02os-install-signed-packages"]="0:0:755"
   ["/usr/local/bin/pop-launcher"]="0:0:755"
   ["/usr/local/bin/02os-check-runtime"]="0:0:755"
   ["/usr/local/bin/02os-check-desktop"]="0:0:755"

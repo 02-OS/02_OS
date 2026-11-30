@@ -1,0 +1,62 @@
+#!/usr/bin/env bash
+# Use the live image's signed repository for the installer transaction.
+set -euo pipefail
+repo=/usr/local/share/02os/signed-repo
+[[ $# == 1 && $(id -u) == 0 ]]
+target="$(realpath -e -- "$1")"
+[[ "$target" != / && -d "$target/var/lib" && -f "$target/etc/pacman.conf" ]]
+for path in "$target/var/lib" "$target/etc/pacman.conf"; do
+    [[ "$(realpath -e -- "$path")" == "$path" ]]
+done
+repositories="$(arch-chroot -S "$target" pacman-conf --repo-list)"
+if grep -Fx 02os >/dev/null <<< "$repositories"; then
+    echo "The target already defines an 02os repository." >&2
+    exit 1
+fi
+
+stage="$(mktemp -d -- "$target/var/lib/02os-install.XXXXXXXX")"
+trap 'rm -rf -- "$stage"' EXIT
+chmod 755 "$stage"
+cp -- "$repo/"*.pkg.tar.zst "$repo/"*.pkg.tar.zst.sig \
+    "$repo"/{02os.db,02os.db.sig,signing-key.asc} "$stage/"
+read -r fingerprint < "$repo/fingerprint"
+[[ "$fingerprint" =~ ^([0-9A-F]{40}|[0-9A-F]{64})$ ]]
+inside="${stage#"$target"}"
+arch-chroot -S "$target" pacman-key --init
+arch-chroot -S "$target" pacman-key --add "$inside/signing-key.asc"
+arch-chroot -S "$target" pacman-key --lsign-key "$fingerprint"
+
+write_config() {
+    local server="$1"
+    awk -v server="$server" '
+        !inserted && /^[[:space:]]*\[[^]]+\]/ && !/^[[:space:]]*\[options\]/ {
+            printf "[02os]\nSigLevel = Required TrustedOnly\nServer = %s\n\n", server
+            inserted = 1
+        }
+        { print }
+        END { if (!inserted) exit 1 }
+    ' "$target/etc/pacman.conf"
+}
+
+write_config "file://$inside" > "$stage/pacman.conf"
+packages=(02os/02os-base)
+shopt -s nullglob
+for name in 02os-updater 02os-keyring; do
+    if compgen -G "$repo/$name-*.pkg.tar.zst" >/dev/null; then
+        packages+=("02os/$name")
+    fi
+done
+arch-chroot -S "$target" pacman --config "$inside/pacman.conf" \
+    -Syu --needed --noconfirm "${packages[@]}"
+
+if [[ -f "$repo/installed-server" ]]; then
+    read -r server < "$repo/installed-server"
+    [[ "$server" == https://* && "$server" != *[[:space:]]* && "$server" != *\\* ]]
+    config="$(mktemp -- "$target/etc/.02os-pacman.conf.XXXXXXXX")"
+    trap 'rm -f -- "$config"; rm -rf -- "$stage"' EXIT
+    write_config "$server" > "$config"
+    chmod --reference="$target/etc/pacman.conf" "$config"
+    mv -T -- "$config" "$target/etc/pacman.conf"
+    arch-chroot -S "$target" /usr/bin/python -I /usr/lib/02os-updater/daemon.py \
+        configure "${server##*/}" "$fingerprint"
+fi

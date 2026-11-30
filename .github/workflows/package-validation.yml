@@ -1,0 +1,41 @@
+name: Validate native packages
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/package-validation.yml'
+      - 'packages/**'
+      - 'packaging/**'
+      - 'components/02-agent/**'
+      - 'profile/**'
+      - 'scripts/*package*'
+      - 'scripts/browser-packages/**'
+      - 'scripts/prepare-signed-iso-profile.py'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - name: Check scripts and recipes
+        run: |
+          for script in scripts/build-02os-packages.sh scripts/build-browser-packages.sh packages/*/PKGBUILD packages/*/*.install; do
+            bash -n "$script"
+          done
+          python3 -m py_compile scripts/build-package-repo.py scripts/migrate-installed-packages.py scripts/prepare-signed-iso-profile.py
+      - name: Build first-party packages and test the runtime
+        run: bash scripts/build-02os-packages.sh 0.0.1 "$RUNNER_TEMP/first-party"
+      - name: Verify vendor sources and build browsers
+        run: bash scripts/build-browser-packages.sh --package-only --output "$RUNNER_TEMP/browsers"
+      - name: Store unsigned validation artifacts
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: native-packages-${{ github.sha }}
+          path: |
+            ${{ runner.temp }}/first-party/
+            ${{ runner.temp }}/browsers/

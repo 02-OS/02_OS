@@ -1,0 +1,7 @@
+[Unit]
+Description=Check 02_OS for package updates
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/busctl --system call xyz.OS02.Updater /xyz/OS02/Updater xyz.OS02.Updater1 Check

@@ -4,8 +4,8 @@
 set -euo pipefail
 
 usage() {
-  echo "Usage: 02os-provision [--browser-payload] TARGET" >&2
-  echo "       02os-provision [--browser-payload] --source DIR --target DIR" >&2
+  echo "Usage: 02os-provision [--browser-payload|--packaged] TARGET" >&2
+  echo "       02os-provision [--browser-payload|--packaged] --source DIR --target DIR" >&2
   exit 2
 }
 
@@ -16,6 +16,7 @@ if [[ -z "${source_root}" ]]; then
 fi
 target=""
 browser_payload=false
+packaged=false
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -31,6 +32,10 @@ while [[ $# -gt 0 ]]; do
       ;;
     --browser-payload)
       browser_payload=true
+      shift
+      ;;
+    --packaged)
+      packaged=true
       shift
       ;;
     --help|-h)
@@ -55,7 +60,7 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
-if [[ -z "${target}" ]]; then
+if [[ -z "${target}" ]] || { "$packaged" && "$browser_payload"; }; then
   usage
 fi
 
@@ -181,8 +186,36 @@ required=(
 optional=(
   usr/local/bin/pop-shell-shortcuts
   usr/local/bin/02os-provision
+  usr/local/bin/02os-check-runtime
   usr/lib/02-agent
 )
+
+# In the signed install, package installation already placed these files and
+# generated the dconf databases. Continue copying the remaining live defaults,
+# boot branding and vendored third-party desktop integrations.
+is_packaged_entry() {
+  "$packaged" || return 1
+  case "$1" in
+    usr/bin/02|usr/bin/02-agentd|usr/bin/02agent|usr/lib/02-agent|usr/lib/02-agent/*|\
+    usr/lib/systemd/user/02-agentd.service|usr/lib/systemd/user-generators/02-agent-storage|\
+    etc/systemd/user/default.target.wants/02-agentd.service|\
+    usr/lib/tmpfiles.d/02os-zero-portal.conf|\
+    usr/share/gnome-shell/extensions/02-*@02os|\
+    usr/share/icons/02-OS|usr/share/icons/hicolor/scalable/apps/02os-logo.svg|\
+    usr/share/pixmaps/02os-logo.svg|usr/share/backgrounds/02os|\
+    usr/share/plymouth/themes/02-zero-portal|etc/sysctl.d/99-02os-performance.conf|\
+    etc/systemd/zram-generator.conf|etc/dconf/profile/user|etc/dconf/profile/gdm|\
+    etc/dconf/db/local.d/00-02os|etc/dconf/db/local.d/10-variant|etc/02os/appearance|\
+    etc/dconf/db/gdm.d/00-02os-branding|\
+    usr/share/02os/boot-splash.bmp|usr/local/bin/02os-apply-boot-splash|\
+    usr/local/bin/02os-check-installed-session|usr/share/libalpm/hooks/50-02os-boot-splash.hook|\
+    etc/dconf/db/local|etc/dconf/db/gdm|\
+    usr/local/bin/02os-install-browsers|usr/local/share/02os/browser-repo/manifest.json)
+      return 0
+      ;;
+  esac
+  return 1
+}
 
 copy_entry() {
   local rel="$1"
@@ -355,7 +388,7 @@ if "${browser_payload}"; then
 fi
 
 for rel in "${required[@]}"; do
-  require_entry "${rel}"
+  is_packaged_entry "${rel}" || require_entry "${rel}"
 done
 
 # Validate browser destinations before any shared /usr/local/share/02os file
@@ -364,6 +397,7 @@ assert_browser_target_path "${target_canon}/usr/local/bin/02os-install-browsers"
 assert_browser_target_path "${target_canon}/usr/local/share/02os/browser-repo/manifest.json"
 
 for rel in "${required[@]}" "${optional[@]}"; do
+  is_packaged_entry "${rel}" && continue
   if launcher_needs_missing_plugin "${rel}"; then
     echo "02os-provision: not installing ${rel}; archinstall plugin is not on the target" >&2
     continue
