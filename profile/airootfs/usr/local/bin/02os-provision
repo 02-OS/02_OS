@@ -165,7 +165,9 @@ required=(
   etc/os-release
   usr/share/backgrounds/02os
   usr/share/gnome-background-properties/02os.xml
-  usr/share/gnome-control-center/keybindings
+  usr/share/gnome-control-center/keybindings/10-pop-shell-move.xml
+  usr/share/gnome-control-center/keybindings/10-pop-shell-navigate.xml
+  usr/share/gnome-control-center/keybindings/10-pop-shell-tile.xml
   usr/share/gnome-shell/theme/02os
   usr/share/02os/appearance
   etc/skel/.config/gtk-3.0
@@ -212,7 +214,8 @@ is_packaged_entry() {
     usr/share/gnome-shell/extensions/02-*@02os|\
     usr/share/icons/02-OS|usr/share/icons/hicolor/scalable/apps/02os-logo.svg|\
     usr/share/pixmaps/02os-logo.svg|usr/share/backgrounds/02os|\
-    usr/share/gnome-background-properties/02os.xml|usr/share/gnome-control-center/keybindings|\
+    usr/share/gnome-background-properties/02os.xml|\
+    usr/share/gnome-control-center/keybindings/10-pop-shell-*.xml|\
     usr/share/gnome-shell/theme/02os|usr/share/02os/appearance|\
     etc/skel/.config/gtk-3.0|etc/skel/.config/gtk-4.0|etc/skel/.config/gnome-shell|\
     usr/share/plymouth/themes/02-zero-portal|etc/sysctl.d/99-02os-performance.conf|\
