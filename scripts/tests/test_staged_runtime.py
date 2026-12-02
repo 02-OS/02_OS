@@ -36,6 +36,8 @@ class StagedRuntimeTests(unittest.TestCase):
             check=False,
         )
         self.assertEqual(ignored.returncode, 0)
+        cargo_toml = (ROOT / "components/02-agent/Cargo.toml").read_text()
+        self.assertIn("vendored-libgit2", cargo_toml)
 
     def test_verify_accepts_a_matching_source_build(self):
         with tempfile.TemporaryDirectory(prefix="02os-stage-") as tmp:

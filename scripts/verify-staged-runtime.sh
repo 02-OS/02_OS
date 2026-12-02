@@ -73,6 +73,15 @@ cmp_stripped() {
 cmp_stripped "${release}/02" "${staged}/02"
 cmp_stripped "${release}/02-agentd" "${staged}/02-agentd"
 
+# Ensure real ELF binaries do not dynamically depend on libgit2 (not installed on 02_OS).
+if command -v ldd >/dev/null 2>&1; then
+  for bin in "${staged}/02" "${staged}/02-agentd"; do
+    if ldd_out="$(ldd "${bin}" 2>/dev/null)" && printf '%s\n' "${ldd_out}" | grep -q 'libgit2\.so'; then
+      fail "staged $(basename -- "${bin}") dynamically links libgit2.so; enable vendored-libgit2"
+    fi
+  done
+fi
+
 [[ -f "${prov}" && ! -L "${prov}" ]] || fail "missing provenance ${prov}"
 
 field() {
