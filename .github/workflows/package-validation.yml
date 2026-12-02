@@ -1,9 +1,22 @@
 name: Validate native packages
 
 on:
+  push:
+    branches: [master]
+    paths:
+      - '.github/workflows/package-validation.yml'
+      - 'build.sh'
+      - 'packages/**'
+      - 'packaging/**'
+      - 'components/02-agent/**'
+      - 'profile/**'
+      - 'scripts/*package*'
+      - 'scripts/browser-packages/**'
+      - 'scripts/prepare-signed-iso-profile.py'
   pull_request:
     paths:
       - '.github/workflows/package-validation.yml'
+      - 'build.sh'
       - 'packages/**'
       - 'packaging/**'
       - 'components/02-agent/**'

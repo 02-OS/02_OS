@@ -1,4 +1,6 @@
-use agent_core::{paths::StoragePaths, types::LiveEnvironmentInfo, Result};
+use agent_core::{
+    contain::write_private_atomic, paths::StoragePaths, types::LiveEnvironmentInfo, Result,
+};
 use agent_git::{GitDiscovery, GitRepo};
 use agent_index::IndexDatabase;
 use serde_json::json;
@@ -22,10 +24,10 @@ pub fn execute(json_output: bool) -> Result<()> {
 
     // 3. Storage path check
     let data_dir = StoragePaths::data_dir()?;
-    let storage_writable = match fs::create_dir_all(&data_dir) {
+    let storage_writable = match StoragePaths::ensure_private_dir(&data_dir) {
         Ok(_) => {
-            let test_file = data_dir.join(".doctor_write_test");
-            if fs::write(&test_file, b"ok").is_ok() {
+            let test_file = data_dir.join(format!(".doctor_write_test.{}", std::process::id()));
+            if write_private_atomic(&test_file, b"ok").is_ok() {
                 let _ = fs::remove_file(test_file);
                 true
             } else {
@@ -99,7 +101,7 @@ pub fn execute(json_output: bool) -> Result<()> {
                 "No [FAILED]"
             }
         );
-        println!("  • Distribution:     {}", live_env.host_kind.label());
+        println!("  • Distribution:     {}", live_env.distribution_label());
         if live_env.is_live {
             println!("    [Notice]          {}", live_env.details);
         }

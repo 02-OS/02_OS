@@ -2,11 +2,15 @@
 import datetime as dt
 from pathlib import Path
 import sys
+import tempfile
 import unittest
+from unittest.mock import patch
 
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from transaction import UpdateError, pacman_error, parse_plan, validate_publication
+UPDATER_DIR = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(UPDATER_DIR))
+import transaction as tx
+from transaction import Transaction, UpdateError, pacman_error, parse_plan, validate_publication
 
 
 class TransactionTests(unittest.TestCase):
@@ -43,6 +47,18 @@ class TransactionTests(unittest.TestCase):
         with self.assertRaises(UpdateError) as manual:
             parse_plan("replace linux with linux-lts?", {})
         self.assertEqual(manual.exception.code, "manual-transaction-required")
+
+    def test_missing_trust_raises_trust_not_configured(self):
+        with tempfile.TemporaryDirectory(prefix="02os-trust-missing-") as tmp:
+            missing = Path(tmp) / "trust.json"
+            with patch.object(tx, "TRUST", missing):
+                with self.assertRaises(UpdateError) as exc:
+                    Transaction(lambda *_args: None).check({})
+            self.assertEqual(exc.exception.code, "trust-not-configured")
+
+    def test_check_service_guards_unconfigured_trust(self):
+        service = (UPDATER_DIR / "02os-updater-check.service").read_text(encoding="utf-8")
+        self.assertIn("ConditionPathExists=/etc/02os-updater/trust.json", service)
 
 
 if __name__ == "__main__":

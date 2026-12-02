@@ -1,0 +1,10 @@
+[Trigger]
+Operation = Install
+Operation = Upgrade
+Type = Path
+Target = usr/lib/modules/*/vmlinuz
+
+[Action]
+Description = Point newly created kernel presets at the 02_OS splash
+When = PostTransaction
+Exec = /usr/local/bin/02os-apply-boot-splash --rebuild-changed

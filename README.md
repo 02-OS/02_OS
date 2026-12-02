@@ -97,10 +97,8 @@ For complete documentation:
 | **Audio / Net** | PipeWire + NetworkManager (no duplicate network stacks) |
 | **Agent Runtime** | `02` CLI (alias `02agent`) + `02-agentd` user daemon pre-installed and enabled |
 
-The live image boots to GNOME's native login screen. Sign in as **`live`** with
-password **`live`**; use the same password to unlock the session or for `sudo`.
-The desktop runs as the unprivileged live account. Earlier live images used
-autologin; new builds require sign-in after the boot animation.
+The live image uses GDM with autologin enabled into the unprivileged **`live`**
+account (password **`live`** for unlocking the screen or running `sudo`).
 
 For disposable installed-OS VM tests, use the shared credentials documented in
 [VM testing](docs/VM_TESTING.md).

@@ -181,6 +181,14 @@ unavailable using a previously validated package cache or known-good entry.
 Record which recovery steps actually worked. A package downgrade is not a
 snapshot of the root and EFI volumes.
 
+If the graphical updater enters `recovery-required` mode after an interrupted or
+failed transaction, verify `/var/log/pacman.log` and your boot entries first,
+then clear the lock explicitly as root:
+
+```bash
+sudo /usr/bin/python -I /usr/lib/02os-updater/daemon.py recover
+```
+
 ## Publication constraints
 
 Use a static HTTPS server with serialized publishing and a single origin that

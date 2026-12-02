@@ -83,7 +83,7 @@ impl DaemonSocket {
             return true;
         }
         let Ok(cmdline) = fs::read(format!("/proc/{pid}/cmdline")) else {
-            return false;
+            return true;
         };
         let exe = fs::read_link(format!("/proc/{pid}/exe")).ok();
         Self::peer_process_is_mcp_server(&cmdline, exe.as_deref())

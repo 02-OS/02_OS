@@ -291,8 +291,19 @@ pub fn apply_gnome_decision(params: &Value) -> Result<String> {
 }
 
 pub fn status_rpc(id: Value, watched: &[PathBuf]) -> Value {
+    status_rpc_for_peer(id, watched, false)
+}
+
+pub fn status_rpc_for_peer(id: Value, watched: &[PathBuf], redact_nonces: bool) -> Value {
     match publish_daemon_status(watched) {
-        Ok(report) => json!({ "jsonrpc": "2.0", "id": id, "result": report }),
+        Ok(mut report) => {
+            if redact_nonces {
+                for approval in &mut report.approvals {
+                    approval.confirmation_nonce = None;
+                }
+            }
+            json!({ "jsonrpc": "2.0", "id": id, "result": report })
+        }
         Err(err) => rpc_error(id, err),
     }
 }

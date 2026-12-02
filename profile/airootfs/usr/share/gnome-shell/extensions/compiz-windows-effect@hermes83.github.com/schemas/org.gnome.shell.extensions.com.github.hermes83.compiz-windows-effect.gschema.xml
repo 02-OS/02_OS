@@ -39,7 +39,7 @@
             <default>70.0</default>
             <range min="1.0" max="99.0"/>
             <summary>Mass</summary>
-            <description/>
+            <description>Effective spring mass is 100 - mass; clamping to 99 keeps mass >= 1.</description>
         </key>
 
         <key type="d" name="x-tiles">

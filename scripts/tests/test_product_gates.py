@@ -7,7 +7,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 
-MOTION_SHA256 = "1fb90061ff01dbb74ba67bbb1335f6dd838672cf63280b993b21e78c25198f0d"
+MOTION_SHA256 = "241a054aefe91bfda6b1889e8417eb7864178fcb817a1cd6d81ae5ac538c3401"
 
 IGNORED = (
     ("components/02-agent/crates/agent-context/src/benchkit.rs", "indexing_and_ranking_skeleton"),

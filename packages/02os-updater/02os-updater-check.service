@@ -1,6 +1,7 @@
 [Unit]
 Description=Check 02_OS for package updates
 After=network-online.target
+ConditionPathExists=/etc/02os-updater/trust.json
 
 [Service]
 Type=oneshot

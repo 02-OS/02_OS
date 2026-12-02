@@ -57,7 +57,7 @@
       "license_source": "https://raw.githubusercontent.com/pop-os/shell/master_noble/LICENSE",
       "snapshot_commit_verified": false,
       "inspected_upstream_head": "7898b65c20735057faf0797f8ed056704ca55f0d",
-      "content_sha256": "22280044d14a4e8b01f0584fd1e8c9a9468b39f1f3eddc0c503cd0d6b1b5d444",
+      "content_sha256": "8ff5c7d38237f10b3a917d7345bffc8072273d4c3dc8de4dddfa487fb5a5d73c",
       "content_sha256_excludes": [
         "PROVENANCE.md"
       ],

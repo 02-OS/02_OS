@@ -31,11 +31,29 @@ impl MemoryStore {
     /// Load all evidence memories from memories.jsonl.
     /// Fails closed on malformed JSONL lines instead of silently dropping records.
     pub fn load_all(&self) -> Result<Vec<EvidenceMemory>> {
-        if !self.path.exists() {
-            return Ok(Vec::new());
+        match fs::symlink_metadata(&self.path) {
+            Ok(meta) if meta.file_type().is_symlink() => {
+                return Err(AgentError::Security(format!(
+                    "refusing to read symlinked memory store {}",
+                    self.path.display()
+                )));
+            }
+            Ok(meta) if meta.file_type().is_file() => {}
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Ok(_) => {
+                return Err(AgentError::Security(format!(
+                    "memory store {} is not a regular file",
+                    self.path.display()
+                )));
+            }
+            Err(err) => return Err(err.into()),
         }
 
-        let file = fs::File::open(&self.path)?;
+        use std::os::unix::fs::OpenOptionsExt;
+        let file = OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW)
+            .open(&self.path)?;
         let reader = BufReader::new(file);
         let mut memories = Vec::new();
 
@@ -227,7 +245,9 @@ impl MemoryStore {
                     }
                 }
             }
-            self.save_unlocked(mem)?;
+        }
+        if !seeded.is_empty() {
+            self.write_all(&seeded)?;
         }
 
         Ok(seeded.len())
@@ -251,14 +271,17 @@ impl ExclusiveLock {
     fn acquire(path: &Path) -> Result<Self> {
         if let Some(parent) = path.parent() {
             if !parent.as_os_str().is_empty() {
-                fs::create_dir_all(parent)?;
+                StoragePaths::ensure_private_dir(parent)?;
             }
         }
+        use std::os::unix::fs::OpenOptionsExt;
         let file = OpenOptions::new()
             .read(true)
             .write(true)
             .create(true)
             .truncate(false)
+            .mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW)
             .open(path)?;
         let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o600));
         let rc = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX) };

@@ -51,12 +51,15 @@ arch-chroot -S "$target" pacman --config "$inside/pacman.conf" \
 
 if [[ -f "$repo/installed-server" ]]; then
     read -r server < "$repo/installed-server"
+    server="${server%/}"
     [[ "$server" == https://* && "$server" != *[[:space:]]* && "$server" != *\\* ]]
+    channel="${server##*/}"
+    [[ "$channel" == "stable" || "$channel" == "testing" ]]
     config="$(mktemp -- "$target/etc/.02os-pacman.conf.XXXXXXXX")"
     trap 'rm -f -- "$config"; rm -rf -- "$stage"' EXIT
     write_config "$server" > "$config"
     chmod --reference="$target/etc/pacman.conf" "$config"
     mv -T -- "$config" "$target/etc/pacman.conf"
     arch-chroot -S "$target" /usr/bin/python -I /usr/lib/02os-updater/daemon.py \
-        configure "${server##*/}" "$fingerprint"
+        configure "$channel" "$fingerprint"
 fi

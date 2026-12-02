@@ -168,29 +168,51 @@ class Plugin:
                 parameters.append(parameter)
 
     def _activate_theme(self, installation):
+        import hashlib
         from pathlib import Path
 
         target_root = Path(str(getattr(installation, "target", "")))
         plymouth_conf = target_root / "etc/plymouth/plymouthd.conf"
         mkinitcpio_conf = target_root / "etc/mkinitcpio.conf"
-        state = None
-        if plymouth_conf.is_file() and mkinitcpio_conf.is_file():
-            state = (
+        preset_dir = target_root / "etc/mkinitcpio.d"
+
+        def snapshot_state():
+            if not (plymouth_conf.is_file() and mkinitcpio_conf.is_file()):
+                return None, False
+            presets = []
+            has_arch_splash = False
+            if preset_dir.is_dir():
+                for preset in sorted(preset_dir.glob("*.preset")):
+                    if not preset.is_file() or preset.is_symlink():
+                        continue
+                    data = preset.read_bytes()
+                    if b"splash-arch.bmp" in data:
+                        has_arch_splash = True
+                    presets.append((preset.name, hashlib.sha256(data).hexdigest()))
+            return (
                 tuple(getattr(installation, "_hooks", ()) or ()),
                 tuple(getattr(installation, "_kernel_params", ()) or ()),
                 plymouth_conf.stat().st_mtime_ns,
                 mkinitcpio_conf.stat().st_mtime_ns,
-            )
-            if getattr(installation, "_02os_theme_activated_state", None) == state:
-                return
+                tuple(presets),
+            ), has_arch_splash
+
+        state, has_arch_splash = snapshot_state()
+        if (
+            state is not None
+            and not has_arch_splash
+            and getattr(installation, "_02os_theme_activated_state", None) == state
+        ):
+            return
         installation.arch_chroot(f"plymouth-set-default-theme {PLYMOUTH_THEME}")
         # The linux preset ships splash-arch.bmp. Rewrite it before this UKI
-        # build, and again from the pacman hook on a later kernel install.
+        # build, and again from the pacman hooks on any later kernel install.
         installation.arch_chroot("/usr/local/bin/02os-apply-boot-splash")
         if not installation.mkinitcpio(["-P"]):
             raise RuntimeError("Could not generate the installed Plymouth initramfs")
-        if state is not None:
-            installation._02os_theme_activated_state = state
+        updated_state, updated_has_arch_splash = snapshot_state()
+        if updated_state is not None and not updated_has_arch_splash:
+            installation._02os_theme_activated_state = updated_state
 
     def _configure_boot_branding(self, installation):
         # on_install runs before guided.py calls add_bootloader. Archinstall

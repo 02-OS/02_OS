@@ -196,13 +196,29 @@ impl fmt::Debug for CapabilityToken {
 }
 
 /// Active skill, identity, capability token, and context isolation policy bound to a session.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct SessionPolicy {
     pub agent_id: AgentId,
     pub skill: Skill,
     pub scope: SharedContextScope,
     pub token: Option<CapabilityToken>,
     pub presented_secret: Option<String>,
+}
+
+impl fmt::Debug for SessionPolicy {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("SessionPolicy")
+            .field("agent_id", &self.agent_id)
+            .field("skill", &self.skill)
+            .field("scope", &self.scope)
+            .field("token", &self.token)
+            .field(
+                "presented_secret",
+                &self.presented_secret.as_ref().map(|_| "[REDACTED]"),
+            )
+            .finish()
+    }
 }
 
 impl SessionPolicy {
@@ -349,5 +365,9 @@ mod tests {
         let repo_scope = SharedContextScope::repository("repo_a").unwrap();
         assert!(repo_scope.allows_repository("repo_a"));
         assert!(!repo_scope.allows_repository("repo_b"));
+
+        let debug_repr = format!("{policy:?}");
+        assert!(!debug_repr.contains("\"secret\""));
+        assert!(debug_repr.contains("[REDACTED]"));
     }
 }

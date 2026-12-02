@@ -66,19 +66,19 @@ export class Launcher extends search.Search {
         };
         this.complete = () => {
             const option = this.options_array[this.active_id];
-            if (option) {
+            if (option && !option.result.feedback) {
                 this.service?.complete(option.result.id);
             }
         };
         this.quit = (id) => {
             const option = this.options_array[id];
-            if (option) {
+            if (option && !option.result.feedback) {
                 this.service?.quit(option.result.id);
             }
         };
         this.copy = (id) => {
             const option = this.options_array[id];
-            if (!option)
+            if (!option || option.result.feedback)
                 return;
             if (option.result.description) {
                 Clipboard.set_text(CLIPBOARD_TYPE, option.result.description);
@@ -108,7 +108,7 @@ export class Launcher extends search.Search {
                     this.icon_size(),
                     null,
                     null);
-                this.append_search_option(button);
+                this.append_search_option(button, { feedback: true });
                 const feedback = { result: { id: -1, feedback: true }, menu: null };
                 this.options.set(-1, feedback);
                 this.options_array.push(feedback);

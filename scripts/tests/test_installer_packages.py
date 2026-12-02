@@ -4,6 +4,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -390,10 +391,22 @@ class InstalledLauncherTests(unittest.TestCase):
             "usr/local/bin/02os-apply-boot-splash",
             "usr/local/bin/02os-check-installed-session",
             "usr/share/libalpm/hooks/50-02os-boot-splash.hook",
+            "usr/share/libalpm/hooks/95-02os-boot-splash-new-kernel.hook",
+            "usr/share/gnome-background-properties/02os.xml",
         ):
             destination = source / rel
             destination.parent.mkdir(parents=True, exist_ok=True)
             destination.write_bytes((OVERLAY / rel).read_bytes())
+        for rel_dir in (
+            "usr/share/gnome-shell/extensions/02-shell-theme@02os",
+            "usr/share/gnome-shell/theme/02os",
+            "usr/share/02os/appearance",
+            "usr/share/gnome-control-center/keybindings",
+            "etc/skel/.config/gtk-3.0",
+            "etc/skel/.config/gtk-4.0",
+            "etc/skel/.config/gnome-shell",
+        ):
+            shutil.copytree(OVERLAY / rel_dir, source / rel_dir, dirs_exist_ok=True)
         service = source / "usr/lib/systemd/user/02-agentd.service"
         service.parent.mkdir(parents=True)
         service.write_text("[Service]\n")
@@ -404,6 +417,31 @@ class InstalledLauncherTests(unittest.TestCase):
             helper = source / rel
             helper.parent.mkdir(parents=True, exist_ok=True)
             helper.write_text("#!/bin/sh\nexit 0\n")
+
+    def test_build_package_repo_publication_passes_updater_validation(self):
+        import datetime as dt
+        import importlib.util
+        import sys
+
+        repo_spec = importlib.util.spec_from_file_location(
+            "build_package_repo", ROOT / "scripts/build-package-repo.py"
+        )
+        repo_mod = importlib.util.module_from_spec(repo_spec)
+        repo_spec.loader.exec_module(repo_mod)
+
+        updater_dir = str(ROOT / "packages/02os-updater")
+        if updater_dir not in sys.path:
+            sys.path.insert(0, updater_dir)
+        tx_spec = importlib.util.spec_from_file_location(
+            "updater_transaction", ROOT / "packages/02os-updater/transaction.py"
+        )
+        tx_mod = importlib.util.module_from_spec(tx_spec)
+        tx_spec.loader.exec_module(tx_mod)
+
+        pub = repo_mod.next_publication(None, validity_days=21)
+        digest = "c" * 64
+        record = tx_mod.validate_publication(pub, {}, digest, dt.datetime.now(dt.UTC))
+        self.assertEqual(record, {"sequence": 1, "digest": digest})
 
 
 if __name__ == "__main__":

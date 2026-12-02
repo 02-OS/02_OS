@@ -1738,6 +1738,7 @@ export class Ext extends Ecs.System {
             if (indicator)
                 indicator.toggle_tiled.setToggleState(false);
             this.button.icon.gicon = this.button_gio_icon_auto_off;
+            this.button.accessible_name = _('Window Tiling: Off');
             if (this.settings.active_hint()) {
                 this.show_border_on_focused();
             }
@@ -1755,6 +1756,7 @@ export class Ext extends Ecs.System {
         this.auto_tiler = tiler;
         this.settings.set_tile_by_default(true);
         this.button.icon.gicon = this.button_gio_icon_auto_on;
+        this.button.accessible_name = _('Window Tiling: On');
         for (const window of this.windows.values()) {
             if (window.is_tilable(this)) {
                 let actor = window.meta.get_compositor_private();

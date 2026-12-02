@@ -87,9 +87,12 @@ export class WobblyEffect extends Clutter.DeformEffect {
         super.vfunc_set_actor(actor);
 
         if (actor && !this.initialized) {
-            this.initialized = true;
-
             [this.width, this.height] = actor.get_size();
+            if (!(this.width > 0 && this.height > 0)) {
+                return;
+            }
+
+            this.initialized = true;
             [this.newX, this.newY] = actor.get_position();
             [this.actorX, this.actorY] = [this.newX, this.newY];
             [this.oldX, this.oldY] = [this.newX, this.newY];
@@ -275,6 +278,9 @@ export class WobblyEffect extends Clutter.DeformEffect {
     }
 
     vfunc_deform_vertex(w, h, v) {
+        if (!(this.width > 0 && this.height > 0) || !this.deformedObjects) {
+            return;
+        }
         [v.x, v.y] = this.deformedObjects[(v.ty * this.tilesY) >> 0][(v.tx * this.tilesX) >> 0];
         v.x += this.deltaX;
         v.y += this.deltaY;
