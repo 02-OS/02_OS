@@ -84,6 +84,15 @@ def check_appearance(root):
     if "toggle-maximized" in defaults.get("org/gnome/desktop/wm/keybindings", {}):
         if defaults["org/gnome/desktop/wm/keybindings"].get("toggle-maximized") == "['<Super>Up']":
             raise ValueError("variant file reintroduced Super+Up maximize")
+    enabled_exts = defaults.get("org/gnome/shell", {}).get("enabled-extensions", "")
+    if "'02-shell-theme@02os'" not in enabled_exts:
+        raise ValueError("02-shell-theme@02os is not enabled in dconf defaults")
+    shell_css = root / "usr/share/gnome-shell/extensions/02-shell-theme@02os/stylesheet.css"
+    if not shell_css.is_file():
+        raise ValueError("missing 02-shell-theme@02os stylesheet")
+    for rel in ("etc/skel/.config/gtk-3.0/gtk.css", "etc/skel/.config/gtk-4.0/gtk.css"):
+        if not (root / rel).is_file():
+            raise ValueError(f"missing variant appearance stylesheet {rel}")
     return variant
 
 
@@ -95,6 +104,18 @@ def _active_assignment(text, key):
             continue
         return stripped[len(prefix):].strip().strip('"').strip("'")
     return ""
+
+
+def _active_options_assignments(text):
+    items = []
+    for raw in text.splitlines():
+        stripped = raw.strip()
+        if not stripped or stripped.startswith("#") or "=" not in stripped:
+            continue
+        key, value = stripped.split("=", 1)
+        if key.strip().endswith("_options"):
+            items.append((key.strip(), value.strip().strip('"').strip("'")))
+    return items
 
 
 def check_boot_splash(root):
@@ -112,18 +133,27 @@ def check_boot_splash(root):
         text = preset.read_text(encoding="utf-8", errors="replace")
         if ARCH_SPLASH in text:
             raise ValueError(f"{preset.name} still shows the Arch splash")
-        # archiso's preset has no UKI options. An options line must name some
-        # splash, and that splash must not be the Arch bitmap.
-        if "_options=" in text and "--splash" not in text:
-            raise ValueError(f"{preset.name} does not name a splash")
+        for key, value in _active_options_assignments(text):
+            if "--splash" not in value:
+                raise ValueError(f"{preset.name} {key} does not name a splash")
         default_uki = _active_assignment(text, "default_uki")
         if default_uki:
             fallback_uki = _active_assignment(text, "fallback_uki")
             if not fallback_uki or fallback_uki == default_uki:
                 raise ValueError(f"{preset.name} has no separate fallback UKI")
+            if Path(fallback_uki).parent != Path(default_uki).parent:
+                raise ValueError(
+                    f"{preset.name} fallback_uki directory {Path(fallback_uki).parent} "
+                    f"does not match default_uki directory {Path(default_uki).parent}"
+                )
+            presets_line = _active_assignment(text, "PRESETS")
+            if presets_line and "fallback" not in presets_line:
+                raise ValueError(f"{preset.name} PRESETS does not enable fallback")
             fallback_options = _active_assignment(text, "fallback_options") or ""
             if "-S autodetect" not in fallback_options:
                 raise ValueError(f"{preset.name} fallback is not built without autodetect")
+            if "--splash" not in fallback_options:
+                raise ValueError(f"{preset.name} fallback_options does not name a splash")
     return f"splash-presets:{len(presets)}"
 
 

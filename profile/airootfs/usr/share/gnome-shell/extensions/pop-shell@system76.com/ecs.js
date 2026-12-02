@@ -63,7 +63,8 @@ export class Storage {
     insert(entity, component) {
         let [id, gen] = entity;
         let length = this.store.length;
-        if (length >= id) {
+        if (length < id) {
+            this.store.length = id;
             this.store.fill(null, length, id);
         }
         this.store[id] = [gen, component];
@@ -161,7 +162,7 @@ export class World {
     }
     unregister_storage(storage) {
         let matched = this.storages.indexOf(storage);
-        if (matched) {
+        if (matched !== -1) {
             swap_remove(this.storages, matched);
         }
     }

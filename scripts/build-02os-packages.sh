@@ -5,19 +5,20 @@ root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 version="${1:-}"
 output="${2:-}"
 if [[ ! "$version" =~ ^[0-9]+(\.[0-9]+)+$ || -z "$output" ]]; then
-    echo "Usage: $0 VERSION NEW_OUTPUT_DIR [02os-base|02os-desktop|02os-agent-runtime|02os-updater ...]" >&2
+    echo "Usage: $0 VERSION NEW_OUTPUT_DIR [02os-base|02os-desktop|02os-agent-runtime|02os-updater|02os-keyring ...]" >&2
     exit 2
 fi
 shift 2
-supported=(02os-agent-runtime 02os-desktop 02os-updater 02os-base)
+default_packages=(02os-agent-runtime 02os-desktop 02os-updater 02os-base)
+supported=(02os-agent-runtime 02os-desktop 02os-updater 02os-base 02os-keyring)
 requested=("$@")
 if (( ${#requested[@]} == 0 )); then
-    requested=("${supported[@]}")
+    requested=("${default_packages[@]}")
 fi
 declare -A selected=()
 for name in "${requested[@]}"; do
     case "$name" in
-        02os-agent-runtime|02os-desktop|02os-updater|02os-base) selected["$name"]=1 ;;
+        02os-agent-runtime|02os-desktop|02os-updater|02os-base|02os-keyring) selected["$name"]=1 ;;
         *) echo "Unknown package: $name" >&2; exit 2 ;;
     esac
 done
@@ -50,12 +51,12 @@ if [[ ${selected[02os-agent-runtime]:-} || ${selected[02os-desktop]:-} || ${sele
     # Package inputs live in etc and usr. Exclude the live user's home and
     # all installer defaults, which are unrelated to the package builds.
     if [[ ${selected[02os-desktop]:-} ]]; then
-        paths+=(profile/airootfs/etc/{02os,dconf,sysctl.d,systemd/zram-generator.conf})
+        paths+=(profile/airootfs/etc/{02os,dconf,skel/.config,sysctl.d,systemd/zram-generator.conf})
         paths+=(profile/airootfs/usr/lib/tmpfiles.d/02os-zero-portal.conf)
         paths+=(profile/airootfs/usr/local/bin/{02os-apply-boot-splash,02os-check-installed-session})
-        paths+=(profile/airootfs/usr/share/libalpm/hooks/50-02os-boot-splash.hook)
-        paths+=(profile/airootfs/usr/share/{02os/boot-splash.bmp,backgrounds/02os,icons/02-OS,icons/hicolor/scalable/apps/02os-logo.svg,pixmaps/02os-logo.svg,plymouth/themes/02-zero-portal})
-        paths+=(profile/airootfs/usr/share/gnome-shell/extensions/{02-zero-portal,02-index-phase,02-agent-status}@02os)
+        paths+=(profile/airootfs/usr/share/libalpm/hooks/{50-02os-boot-splash.hook,95-02os-boot-splash-new-kernel.hook})
+        paths+=(profile/airootfs/usr/share/{02os/boot-splash.bmp,02os/appearance,backgrounds/02os,gnome-background-properties/02os.xml,gnome-control-center/keybindings,gnome-shell/theme/02os,icons/02-OS,icons/hicolor/scalable/apps/02os-logo.svg,pixmaps/02os-logo.svg,plymouth/themes/02-zero-portal})
+        paths+=(profile/airootfs/usr/share/gnome-shell/extensions/{02-zero-portal,02-index-phase,02-agent-status,02-shell-theme}@02os)
     fi
     if [[ ${selected[02os-agent-runtime]:-} ]]; then
         paths+=(components/02-agent)
@@ -86,20 +87,40 @@ if [[ ${selected[02os-agent-runtime]:-} || ${selected[02os-desktop]:-} || ${sele
     digest="$(sha256sum "$work/02os-source.tar.gz")"
     digest="${digest%% *}"
 fi
+if [[ ${selected[02os-keyring]:-} ]]; then
+    keyring_pub="${OS02_KEYRING_PUBLIC_KEY:-}"
+    keyring_fpr="${OS02_KEYRING_FINGERPRINT:-}"
+    if [[ ! -f "$keyring_pub" || ! "$keyring_fpr" =~ ^([0-9A-Fa-f]{40}|[0-9A-Fa-f]{64})$ ]]; then
+        echo "Building 02os-keyring requires OS02_KEYRING_PUBLIC_KEY (file) and OS02_KEYRING_FINGERPRINT (40/64 hex)." >&2
+        exit 2
+    fi
+    keyring_fpr="${keyring_fpr^^}"
+    mkdir -p "$work/keyring"
+    cp "$keyring_pub" "$work/keyring/02os.gpg"
+    printf '%s:4:\n' "$keyring_fpr" > "$work/keyring/02os-trusted"
+    : > "$work/keyring/02os-revoked"
+    keyring_gpg_sha="$(sha256sum "$work/keyring/02os.gpg" | awk '{print $1}')"
+    keyring_trusted_sha="$(sha256sum "$work/keyring/02os-trusted" | awk '{print $1}')"
+    keyring_revoked_sha="$(sha256sum "$work/keyring/02os-revoked" | awk '{print $1}')"
+fi
 for name in "${supported[@]}"; do
     [[ ${selected[$name]:-} ]] || continue
     if [[ "$worktree" == 1 ]]; then
         mkdir "$work/recipes/$name"
         cp "$root/packages/$name/PKGBUILD" "$work/recipes/$name/"
-        if [[ "$name" == 02os-desktop ]]; then
-            cp "$root/packages/$name/02os-desktop.install" "$work/recipes/$name/"
+        if [[ -f "$root/packages/$name/$name.install" ]]; then
+            cp "$root/packages/$name/$name.install" "$work/recipes/$name/"
         fi
     else
         git -C "$root" archive "$revision" "packages/$name" |
             tar -xf - --strip-components=1 -C "$work/recipes"
     fi
     sed -i -e "s/^pkgver=0$/pkgver=$version/" \
-        -e "s/REPLACED_BY_SOURCE_SHA256/${digest:-}/" "$work/recipes/$name/PKGBUILD"
+        -e "s/REPLACED_BY_SOURCE_SHA256/${digest:-}/" \
+        -e "s/REPLACED_BY_KEYRING_GPG_SHA256/${keyring_gpg_sha:-}/" \
+        -e "s/REPLACED_BY_KEYRING_TRUSTED_SHA256/${keyring_trusted_sha:-}/" \
+        -e "s/REPLACED_BY_KEYRING_REVOKED_SHA256/${keyring_revoked_sha:-}/" \
+        "$work/recipes/$name/PKGBUILD"
 done
 
 mkdir -- "$output"
@@ -128,7 +149,9 @@ docker run --rm \
     for name in "${packages[@]}"; do
         build="$work/$name"
         cp -r "/input/recipes/$name" "$build"
-        if [[ "$name" != 02os-base ]]; then
+        if [[ "$name" == 02os-keyring ]]; then
+            cp /input/keyring/{02os.gpg,02os-trusted,02os-revoked} "$build/"
+        elif [[ "$name" != 02os-base ]]; then
             cp /input/02os-source.tar.gz "$build/"
         fi
         chown -R packagebuilder:packagebuilder "$build"

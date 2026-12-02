@@ -48,7 +48,7 @@ export class WobblyModel {
         this.INTENSITY = 0.8;
 
         this.objects = new Array(this.GRID_WIDTH * this.GRID_HEIGHT);
-        this.springs = new Array(this.GRID_WIDTH * this.GRID_HEIGHT);
+        this.springs = new Array(24);
         this.movement = false;
         this.immobileObject = null;
 
@@ -56,7 +56,8 @@ export class WobblyModel {
         this.height = config.sizeY;
         this.friction = config.friction;
         this.springK = config.springK * 0.5;
-        this.mass = 100 - config.mass;
+        const configuredMass = Number(config.mass);
+        this.mass = Math.max(1, Number.isFinite(configuredMass) ? 100 - configuredMass : 30);
 
         this.initObjects();
         this.initSprings();

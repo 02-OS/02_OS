@@ -326,6 +326,82 @@ pub fn write_private_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
     Ok(())
 }
 
+/// Atomically create/replace a user-chosen output file (`0o644` masked by umask, or `0o600` temp)
+/// without modifying permissions of existing parent directories such as `/tmp` or `.`.
+pub fn write_user_output_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
+    if fs::symlink_metadata(path).is_ok_and(|meta| meta.file_type().is_symlink()) {
+        return Err(AgentError::Security(format!(
+            "refusing to write through symlink {}",
+            path.display()
+        )));
+    }
+    let dir = match path.parent() {
+        Some(parent) if !parent.as_os_str().is_empty() => {
+            if !parent.exists() {
+                fs::create_dir_all(parent)?;
+            }
+            parent
+        }
+        _ => Path::new("."),
+    };
+    let stem = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("output");
+    let pid = std::process::id();
+    let mut attempts = 0usize;
+    let (temp_path, mut file) = loop {
+        let seq = TEMP_WRITE_SEQ.fetch_add(1, Ordering::Relaxed);
+        let nonce = random_hex(8)?;
+        let candidate = dir.join(format!(".{stem}.{pid}.{seq}.{nonce}.tmp"));
+        match OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW)
+            .open(&candidate)
+        {
+            Ok(file) => break (candidate, file),
+            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists && attempts < 16 => {
+                attempts += 1;
+                continue;
+            }
+            Err(err) if err.raw_os_error() == Some(libc::ELOOP) => {
+                return Err(AgentError::Security(format!(
+                    "refusing to write through symlink {}",
+                    candidate.display()
+                )));
+            }
+            Err(err) => return Err(AgentError::Io(err)),
+        }
+    };
+    let write_res = (|| -> Result<()> {
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        Ok(())
+    })();
+    drop(file);
+    if let Err(err) = write_res {
+        let _ = fs::remove_file(&temp_path);
+        return Err(err);
+    }
+    if fs::symlink_metadata(path).is_ok_and(|meta| meta.file_type().is_symlink()) {
+        let _ = fs::remove_file(&temp_path);
+        return Err(AgentError::Security(format!(
+            "refusing to write through symlink {}",
+            path.display()
+        )));
+    }
+    if let Err(err) = fs::rename(&temp_path, path) {
+        let _ = fs::remove_file(&temp_path);
+        return Err(AgentError::Io(err));
+    }
+    if let Ok(parent_dir) = File::open(dir) {
+        let _ = parent_dir.sync_all();
+    }
+    Ok(())
+}
+
 /// Create a new regular file. An existing symlink is not followed or replaced.
 pub fn write_new_nofollow(path: &Path, bytes: &[u8]) -> Result<()> {
     let mut options = OpenOptions::new();
@@ -367,4 +443,29 @@ pub fn contains_symlink(root: &Path, relative: &Path) -> bool {
         }
     }
     false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::{symlink, PermissionsExt};
+
+    #[test]
+    fn write_user_output_atomic_preserves_parent_mode_and_rejects_symlinks() {
+        let dir = tempfile::tempdir().unwrap();
+        let parent = dir.path().join("shared");
+        fs::create_dir(&parent).unwrap();
+        fs::set_permissions(&parent, fs::Permissions::from_mode(0o755)).unwrap();
+
+        let out = parent.join("graph.json");
+        write_user_output_atomic(&out, b"{\"nodes\":[]}").unwrap();
+        assert_eq!(fs::read(&out).unwrap(), b"{\"nodes\":[]}");
+        let mode = fs::metadata(&parent).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o755, "parent directory permissions must stay intact");
+
+        let link = parent.join("link.json");
+        symlink(&out, &link).unwrap();
+        assert!(write_user_output_atomic(&link, b"overwrite").is_err());
+        assert_eq!(fs::read(&out).unwrap(), b"{\"nodes\":[]}");
+    }
 }

@@ -5,7 +5,9 @@ use agent_desktop::{
 use clap::{Parser, Subcommand};
 use serde_json::{json, Value};
 use std::fs;
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
+
+const MAX_RPC_LINE_BYTES: usize = 1024 * 1024;
 
 #[derive(Parser, Debug)]
 #[command(
@@ -85,7 +87,28 @@ fn serve() -> Result<()> {
     let mut reader = BufReader::new(stdin.lock());
     let mut stdout = std::io::stdout();
     let mut line = String::new();
-    while reader.read_line(&mut line)? > 0 {
+    loop {
+        line.clear();
+        let read = (&mut reader)
+            .take((MAX_RPC_LINE_BYTES + 1) as u64)
+            .read_line(&mut line)?;
+        if read == 0 {
+            break;
+        }
+        if read > MAX_RPC_LINE_BYTES {
+            if !line.ends_with('\n') {
+                let mut discard = Vec::new();
+                let _ = reader.read_until(b'\n', &mut discard);
+            }
+            let response = json!({
+                "jsonrpc": "2.0",
+                "id": Value::Null,
+                "error": { "code": -32600, "message": "Request line exceeds maximum allowed size" }
+            });
+            writeln!(stdout, "{response}")?;
+            stdout.flush()?;
+            continue;
+        }
         let trimmed = line.trim();
         if !trimmed.is_empty() {
             match serde_json::from_str::<Value>(trimmed) {
@@ -106,7 +129,6 @@ fn serve() -> Result<()> {
                 }
             }
         }
-        line.clear();
     }
     Ok(())
 }

@@ -157,12 +157,20 @@ required=(
   usr/share/gnome-shell/extensions/02-zero-portal@02os
   usr/share/gnome-shell/extensions/02-index-phase@02os
   usr/share/gnome-shell/extensions/02-agent-status@02os
+  usr/share/gnome-shell/extensions/02-shell-theme@02os
   usr/lib/tmpfiles.d/02os-zero-portal.conf
   usr/share/icons/02-OS
   usr/share/icons/hicolor/scalable/apps/02os-logo.svg
   usr/share/pixmaps/02os-logo.svg
   etc/os-release
   usr/share/backgrounds/02os
+  usr/share/gnome-background-properties/02os.xml
+  usr/share/gnome-control-center/keybindings
+  usr/share/gnome-shell/theme/02os
+  usr/share/02os/appearance
+  etc/skel/.config/gtk-3.0
+  etc/skel/.config/gtk-4.0
+  etc/skel/.config/gnome-shell
   usr/share/plymouth/themes/02-zero-portal
   etc/plymouth/plymouthd.conf
   usr/share/glib-2.0/schemas/org.gnome.shell.extensions.dash-to-dock.gschema.xml
@@ -176,6 +184,7 @@ required=(
   usr/local/bin/02os-apply-boot-splash
   usr/local/bin/02os-check-installed-session
   usr/share/libalpm/hooks/50-02os-boot-splash.hook
+  usr/share/libalpm/hooks/95-02os-boot-splash-new-kernel.hook
   etc/dconf/profile/user
   etc/dconf/db/local
   etc/dconf/profile/gdm
@@ -203,12 +212,17 @@ is_packaged_entry() {
     usr/share/gnome-shell/extensions/02-*@02os|\
     usr/share/icons/02-OS|usr/share/icons/hicolor/scalable/apps/02os-logo.svg|\
     usr/share/pixmaps/02os-logo.svg|usr/share/backgrounds/02os|\
+    usr/share/gnome-background-properties/02os.xml|usr/share/gnome-control-center/keybindings|\
+    usr/share/gnome-shell/theme/02os|usr/share/02os/appearance|\
+    etc/skel/.config/gtk-3.0|etc/skel/.config/gtk-4.0|etc/skel/.config/gnome-shell|\
     usr/share/plymouth/themes/02-zero-portal|etc/sysctl.d/99-02os-performance.conf|\
     etc/systemd/zram-generator.conf|etc/dconf/profile/user|etc/dconf/profile/gdm|\
     etc/dconf/db/local.d/00-02os|etc/dconf/db/local.d/10-variant|etc/02os/appearance|\
     etc/dconf/db/gdm.d/00-02os-branding|\
     usr/share/02os/boot-splash.bmp|usr/local/bin/02os-apply-boot-splash|\
-    usr/local/bin/02os-check-installed-session|usr/share/libalpm/hooks/50-02os-boot-splash.hook|\
+    usr/local/bin/02os-check-installed-session|\
+    usr/share/libalpm/hooks/50-02os-boot-splash.hook|\
+    usr/share/libalpm/hooks/95-02os-boot-splash-new-kernel.hook|\
     etc/dconf/db/local|etc/dconf/db/gdm|\
     usr/local/bin/02os-install-browsers|usr/local/share/02os/browser-repo/manifest.json)
       return 0

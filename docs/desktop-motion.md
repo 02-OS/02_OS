@@ -8,8 +8,9 @@ SHA-256 hashes, licenses and local patches are in
 
 ## Defaults
 
-The centered bottom dock keeps its 48 px icons, favorites, running indicators,
-window previews and existing hover background fade. Flourish adds 1.20× hover
+The centered bottom dock uses Appearance variant 02 (56 px icons, autohide enabled
+with `dock-fixed=false`, favorites, running indicators, window previews and hover
+background fade). Flourish adds 1.20× hover
 magnification, a 3 px lift, 160 ms easing, two neighboring icons and dynamic
 spacing. Launching an app adds one bounce, about 21 px over 450 ms. Urgent apps
 use a short wiggle. Press motion is disabled.
@@ -87,9 +88,9 @@ extension's local schemas with `--strict`, then updates dconf. `02os-provision`
 requires and copies all four desktop extensions and their global schemas to an
 installed system, and compiles local schemas there too.
 
-New live images use GDM for the native GNOME login screen and screen locking.
-Autologin is disabled: sign in with the existing `live` account and password
-`live`. GNOME Shell 50 creates its screen shield only when GDM's authentication
+New live images use GDM for the native GNOME login screen and screen locking,
+with live GDM autologin enabled into the unprivileged `live` account (password
+`live` for lock screen and `sudo`). GNOME Shell 51 creates its screen shield only when GDM's authentication
 service is available; registering a Wayland session through greetd alone does
 not provide native locking. The live GDM configuration and live service
 activation are excluded from installed systems, which keep their account and

@@ -3,7 +3,7 @@
 
 iso_name="02_OS"
 iso_label="02_OS_$(date --date="@${SOURCE_DATE_EPOCH:-$(date +%s)}" +%Y%m)"
-iso_publisher="02_OS <https://github.com/csy20/02_OS>"
+iso_publisher="02_OS <https://github.com/02-OS/02_OS>"
 iso_application="02_OS Live"
 iso_version="$(date --date="@${SOURCE_DATE_EPOCH:-$(date +%s)}" +%Y.%m.%d)"
 install_dir="arch"
@@ -63,5 +63,9 @@ file_permissions=(
   ["/usr/share/gnome-shell/extensions/02-agent-status@02os/stylesheet.css"]="0:0:644"
   ["/usr/share/gnome-shell/extensions/02-agent-status@02os/schemas"]="0:0:755"
   ["/usr/share/gnome-shell/extensions/02-agent-status@02os/schemas/org.gnome.shell.extensions.02-agent-status.gschema.xml"]="0:0:644"
+  ["/usr/share/gnome-shell/extensions/02-shell-theme@02os"]="0:0:755"
+  ["/usr/share/gnome-shell/extensions/02-shell-theme@02os/extension.js"]="0:0:644"
+  ["/usr/share/gnome-shell/extensions/02-shell-theme@02os/metadata.json"]="0:0:644"
+  ["/usr/share/gnome-shell/extensions/02-shell-theme@02os/stylesheet.css"]="0:0:644"
   ["/usr/share/backgrounds/02os/portal-halo.png"]="0:0:644"
 )

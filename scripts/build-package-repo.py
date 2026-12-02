@@ -2,6 +2,7 @@
 """Build a signed local 02os repository and promote a tested generation."""
 
 import argparse
+import datetime as dt
 import fcntl
 import hashlib
 import json
@@ -155,7 +156,35 @@ def read_browser_provenance(path, packages, checksums):
     return manifest
 
 
-def write_metadata(stage, generation, packages, fingerprint, source_revision, browser_provenance):
+def next_publication(previous, validity_days=21):
+    if not 1 <= validity_days <= 30:
+        raise ValueError("validity_days must be between 1 and 30")
+    sequence = 1
+    if previous is not None:
+        prev_manifest = json.loads((previous / "release.json").read_text())
+        prev_seq = prev_manifest.get("publication", {}).get("sequence", 0)
+        if isinstance(prev_seq, int) and prev_seq >= 1:
+            sequence = prev_seq + 1
+    now = dt.datetime.now(dt.UTC).replace(microsecond=0)
+    expires = now + dt.timedelta(days=validity_days)
+    return {
+        "sequence": sequence,
+        "issued_at": now.strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "expires_at": expires.strftime("%Y-%m-%dT%H:%M:%SZ"),
+    }
+
+
+def write_metadata(
+    stage,
+    generation,
+    packages,
+    fingerprint,
+    source_revision,
+    browser_provenance,
+    previous=None,
+    validity_days=21,
+    release_notes=None,
+):
     database = stage / f"{REPOSITORY}.db.tar.gz"
     run("repo-add", "--quiet", "--include-sigs", database, *(stage / package["filename"] for package in packages))
     database_files = []
@@ -181,9 +210,12 @@ def write_metadata(stage, generation, packages, fingerprint, source_revision, br
         "generation": generation,
         "signing_fingerprint": fingerprint,
         "source_revision": source_revision,
+        "publication": next_publication(previous, validity_days=validity_days),
         "packages": packages,
         "artifacts": checksums,
     }
+    if release_notes is not None:
+        release["release_notes"] = Path(release_notes).read_text(encoding="utf-8")
     if browser_provenance is not None:
         release["browser_provenance"] = read_browser_provenance(browser_provenance, packages, checksums)
     manifest = stage / "release.json"
@@ -211,7 +243,16 @@ def verify_generation(generation, fingerprint):
     return release["packages"]
 
 
-def build(root, generation, sources, fingerprint, source_revision, browser_provenance):
+def build(
+    root,
+    generation,
+    sources,
+    fingerprint,
+    source_revision,
+    browser_provenance,
+    validity_days=21,
+    release_notes=None,
+):
     previous = active_generation(root, "testing")
     stable = active_generation(root, "stable")
     if previous is None and stable is not None:
@@ -225,7 +266,17 @@ def build(root, generation, sources, fingerprint, source_revision, browser_prove
         stage.mkdir(mode=0o755)
         packages = stage_packages(stage, previous, sources, fingerprint)
         check_upgrade(previous, packages)
-        write_metadata(stage, generation, packages, fingerprint, source_revision, browser_provenance)
+        write_metadata(
+            stage,
+            generation,
+            packages,
+            fingerprint,
+            source_revision,
+            browser_provenance,
+            previous=previous,
+            validity_days=validity_days,
+            release_notes=release_notes,
+        )
         for path in stage.iterdir():
             if not path.is_symlink():
                 path.chmod(0o444)
@@ -247,6 +298,8 @@ def promote(root, generation, fingerprint):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--promote", action="store_true", help="point stable to the current testing generation")
+    parser.add_argument("--validity-days", type=int, default=21, help="publication expiry window in days (1..30)")
+    parser.add_argument("--release-notes", type=Path, default=None, help="optional release notes text file")
     parser.add_argument("root", type=Path, help="local repository output directory")
     parser.add_argument("generation", help="unique release generation identifier")
     parser.add_argument("fingerprint", help="full GPG signing key fingerprint")
@@ -272,8 +325,16 @@ def main():
             if args.promote:
                 destination = promote(root, args.generation, fingerprint)
             else:
-                destination = build(root, args.generation, args.packages, fingerprint, source_revision,
-                                    os.environ.get("OS02_BROWSER_PROVENANCE"))
+                destination = build(
+                    root,
+                    args.generation,
+                    args.packages,
+                    fingerprint,
+                    source_revision,
+                    os.environ.get("OS02_BROWSER_PROVENANCE"),
+                    validity_days=args.validity_days,
+                    release_notes=args.release_notes,
+                )
         print(destination)
     except (OSError, ValueError, KeyError, TypeError, subprocess.CalledProcessError) as error:
         parser.exit(1, f"{parser.prog}: {error}\n")

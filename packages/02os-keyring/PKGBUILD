@@ -1,0 +1,17 @@
+pkgname=02os-keyring
+pkgver=0
+pkgrel=1
+pkgdesc='02_OS GnuPG signing keyring for pacman and 02os-updater'
+arch=('any')
+url='https://github.com/02-OS/02_OS'
+license=('LicenseRef-02OS')
+depends=('pacman')
+install=02os-keyring.install
+source=('02os.gpg' '02os-trusted' '02os-revoked')
+sha256sums=('REPLACED_BY_KEYRING_GPG_SHA256' 'REPLACED_BY_KEYRING_TRUSTED_SHA256' 'REPLACED_BY_KEYRING_REVOKED_SHA256')
+
+package() {
+    install -Dm644 "$srcdir/02os.gpg" "$pkgdir/usr/share/pacman/keyrings/02os.gpg"
+    install -Dm644 "$srcdir/02os-trusted" "$pkgdir/usr/share/pacman/keyrings/02os-trusted"
+    install -Dm644 "$srcdir/02os-revoked" "$pkgdir/usr/share/pacman/keyrings/02os-revoked"
+}

@@ -1,0 +1,9 @@
+post_install() {
+    if command -v pacman-key >/dev/null 2>&1 && [[ -d /etc/pacman.d/gnupg ]]; then
+        pacman-key --populate 02os >/dev/null 2>&1 || true
+    fi
+}
+
+post_upgrade() {
+    post_install
+}

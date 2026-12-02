@@ -1,6 +1,6 @@
 use agent_core::{
     config::RepoConfig,
-    contain::{hash_indexed_file_canon, read_indexed_bytes_canon},
+    contain::{contains_symlink, hash_indexed_file_canon, read_indexed_bytes_canon},
     types::{FileKind, IndexedFile, Language, SecretPattern},
 };
 use chrono::Utc;
@@ -176,7 +176,9 @@ impl RepoScanner {
         });
 
         let agent_ignore = self.root.join(".02agentignore");
-        if agent_ignore.exists() {
+        if !contains_symlink(&self.root, Path::new(".02agentignore"))
+            && std::fs::symlink_metadata(&agent_ignore).is_ok_and(|m| m.file_type().is_file())
+        {
             builder.add_custom_ignore_filename(".02agentignore");
         }
 

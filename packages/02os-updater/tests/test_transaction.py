@@ -1,12 +1,18 @@
 """Pure checks for the update transaction. These do not run Pacman."""
 import datetime as dt
+import importlib.util
 from pathlib import Path
 import sys
+import tempfile
 import unittest
+from unittest.mock import patch
 
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from transaction import UpdateError, pacman_error, parse_plan, validate_publication
+UPDATER_DIR = Path(__file__).resolve().parents[1]
+ROOT = UPDATER_DIR.parents[1]
+sys.path.insert(0, str(UPDATER_DIR))
+import transaction as tx
+from transaction import Transaction, UpdateError, pacman_error, parse_plan, validate_publication
 
 
 class TransactionTests(unittest.TestCase):
@@ -43,6 +49,30 @@ class TransactionTests(unittest.TestCase):
         with self.assertRaises(UpdateError) as manual:
             parse_plan("replace linux with linux-lts?", {})
         self.assertEqual(manual.exception.code, "manual-transaction-required")
+
+    def test_missing_trust_raises_trust_not_configured(self):
+        with tempfile.TemporaryDirectory(prefix="02os-trust-missing-") as tmp:
+            missing = Path(tmp) / "trust.json"
+            with patch.object(tx, "TRUST", missing):
+                with self.assertRaises(UpdateError) as exc:
+                    Transaction(lambda *_args: None).check({})
+            self.assertEqual(exc.exception.code, "trust-not-configured")
+
+    def test_build_package_repo_publication_passes_updater_validation(self):
+        spec = importlib.util.spec_from_file_location(
+            "build_package_repo", ROOT / "scripts/build-package-repo.py"
+        )
+        repo_mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(repo_mod)
+        pub = repo_mod.next_publication(None, validity_days=21)
+        now = dt.datetime.now(dt.UTC)
+        digest = "c" * 64
+        record = validate_publication(pub, {}, digest, now)
+        self.assertEqual(record, {"sequence": 1, "digest": digest})
+
+    def test_check_service_guards_unconfigured_trust(self):
+        service = (UPDATER_DIR / "02os-updater-check.service").read_text(encoding="utf-8")
+        self.assertIn("ConditionPathExists=/etc/02os-updater/trust.json", service)
 
 
 if __name__ == "__main__":

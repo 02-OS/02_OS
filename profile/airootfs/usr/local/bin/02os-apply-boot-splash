@@ -1,11 +1,33 @@
 #!/bin/bash
 # Replace the Arch unified-kernel splash before mkinitcpio builds an image.
 # A missing preset directory is not an error: the kernel package may not be
-# unpacked yet. A later kernel install runs this again from the pacman hook.
+# unpacked yet. Later kernel installs run this via 50- and 95- pacman hooks.
 set -euo pipefail
 
 splash_path="/usr/share/02os/boot-splash.bmp"
 arch_splash="/usr/share/systemd/bootctl/splash-arch.bmp"
+rebuild_changed=0
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --rebuild-changed)
+      rebuild_changed=1
+      shift
+      ;;
+    --)
+      shift
+      break
+      ;;
+    -*)
+      echo "02os-apply-boot-splash: unknown option $1" >&2
+      exit 2
+      ;;
+    *)
+      break
+      ;;
+  esac
+done
+
 root="${1:-/}"
 root="${root%/}"
 if [[ -z "${root}" ]]; then
@@ -43,107 +65,205 @@ rewrite_preset() {
     exit 1
   fi
   python3 - "$preset" "$splash_path" "$arch_splash" <<'PY'
+import os
 import pathlib
 import re
+import stat
 import sys
+import tempfile
 
-path, splash, arch = sys.argv[1:]
-original = pathlib.Path(path).read_text(encoding="utf-8")
+path_str, splash, arch = sys.argv[1:]
+path = pathlib.Path(path_str)
+original = path.read_text(encoding="utf-8")
 assignment = re.compile(r"^([A-Za-z0-9_]+)=(.*)$")
-commented_fallback = re.compile(r"^#\s*(fallback_(?:config|image|uki|options|microcode)=)")
+presets_re = re.compile(r"^(\s*PRESETS=\([^)]*)\)(.*)$")
+commented_key_re = re.compile(r"^(\s*)#\s*([A-Za-z0-9_]+)=(.*)$")
+
+
+def strip_inline_comment(raw_value):
+    in_single = False
+    in_double = False
+    for idx, ch in enumerate(raw_value):
+        if ch == "'" and not in_double:
+            in_single = not in_single
+        elif ch == '"' and not in_single:
+            in_double = not in_double
+        elif ch == "#" and not in_single and not in_double:
+            return raw_value[:idx].strip()
+    return raw_value.strip()
+
+
+def unquote(raw_value):
+    val = strip_inline_comment(raw_value)
+    if len(val) >= 2 and val[0] == val[-1] and val[0] in ("'", '"'):
+        return val[1:-1]
+    return val
 
 
 def quoted(value):
     return '"' + value.strip().strip('"').strip("'") + '"'
 
 
-lines = []
-for raw in original.splitlines():
-    text = raw.replace(arch, splash)
-    match = commented_fallback.match(text.strip())
-    if match:
-        indent = text[: len(text) - len(text.lstrip())]
-        text = indent + match.group(1) + text.strip()[match.end():]
-    lines.append(text)
+def derive_fallback_uki(default_uki):
+    if default_uki.endswith(".efi"):
+        return default_uki[:-4] + "-fallback.efi"
+    return default_uki + "-fallback"
 
+
+# Pass 1: replace Arch splash literal anywhere and inspect active assignments.
+lines = [raw.replace(arch, splash) for raw in original.splitlines()]
 active = {}
 for text in lines:
     stripped = text.strip()
-    if stripped.startswith("#"):
+    if not stripped or stripped.startswith("#"):
         continue
     match = assignment.match(stripped)
     if match:
-        active[match.group(1)] = match.group(2).strip().strip('"').strip("'")
+        active[match.group(1)] = unquote(match.group(2))
 
+default_uki = active.get("default_uki", "")
+default_image = active.get("default_image", "")
+
+if default_uki:
+    desired_fallback_uki = derive_fallback_uki(default_uki)
+    default_parent = pathlib.PurePosixPath(default_uki).parent
+    keys_to_uncomment = {"fallback_config", "fallback_options", "fallback_microcode"}
+    if default_image:
+        keys_to_uncomment.add("fallback_image")
+
+    # Pass 2 (UKI presets only): uncomment safe fallback_* lines without enabling
+    # a fallback_uki pointing into a different mountpoint (e.g. /efi vs /boot).
+    pass2 = []
+    for text in lines:
+        m = commented_key_re.match(text)
+        if m:
+            indent, key, rest = m.groups()
+            if key == "fallback_uki":
+                if "fallback_uki" not in active:
+                    cand = unquote(rest)
+                    if (
+                        cand
+                        and cand != default_uki
+                        and pathlib.PurePosixPath(cand).parent == default_parent
+                    ):
+                        pass2.append(f"{indent}fallback_uki={quoted(cand)}")
+                        active["fallback_uki"] = cand
+                    else:
+                        pass2.append(f"{indent}fallback_uki={quoted(desired_fallback_uki)}")
+                        active["fallback_uki"] = desired_fallback_uki
+                    continue
+            elif key in keys_to_uncomment and key not in active:
+                pass2.append(f"{indent}{key}={rest}")
+                active[key] = unquote(rest)
+                continue
+        pass2.append(text)
+    lines = pass2
+
+    # Ensure active fallback_uki exists, differs from default_uki, and shares its directory.
+    cur_fb = active.get("fallback_uki", "")
+    if (
+        not cur_fb
+        or cur_fb == default_uki
+        or pathlib.PurePosixPath(cur_fb).parent != default_parent
+    ):
+        if "fallback_uki" in active:
+            lines = [
+                f"fallback_uki={quoted(desired_fallback_uki)}"
+                if not line.lstrip().startswith("#") and line.strip().startswith("fallback_uki=")
+                else line
+                for line in lines
+            ]
+        else:
+            lines.append(f"fallback_uki={quoted(desired_fallback_uki)}")
+        active["fallback_uki"] = desired_fallback_uki
+
+    if default_image and "fallback_image" not in active:
+        suffix = ".img" if default_image.endswith(".img") else ""
+        stem = default_image[:-4] if suffix else default_image
+        fb_img = stem + "-fallback" + suffix
+        lines.append(f"fallback_image={quoted(fb_img)}")
+        active["fallback_image"] = fb_img
+
+    # Ensure PRESETS includes 'fallback' while preserving any inline comment after ')'.
+    rewritten = []
+    for text in lines:
+        if not text.lstrip().startswith("#"):
+            pm = presets_re.match(text)
+            if pm:
+                head, tail = pm.groups()
+                if "default" in head and "fallback" not in head:
+                    text = f"{head.rstrip()} 'fallback'){tail}"
+        rewritten.append(text)
+    lines = rewritten
+
+    # Ensure fallback_options has both -S autodetect and --splash.
+    fb_opts = active.get("fallback_options", "")
+    if "-S autodetect" not in fb_opts:
+        fb_opts = ("-S autodetect " + fb_opts).strip()
+    if "--splash" not in fb_opts:
+        fb_opts = (fb_opts + " --splash " + splash).strip()
+    if "fallback_options" in active:
+        lines = [
+            f"fallback_options={quoted(fb_opts)}"
+            if not line.lstrip().startswith("#") and line.strip().startswith("fallback_options=")
+            else line
+            for line in lines
+        ]
+    else:
+        lines.append(f"fallback_options={quoted(fb_opts)}")
+    active["fallback_options"] = fb_opts
+
+# Ensure every active *_options line names a splash.
 for key, value in list(active.items()):
-    if not key.endswith("options") or "--splash" in value:
+    if not key.endswith("_options") or "--splash" in value:
         continue
     updated = (value + " --splash " + splash).strip()
     lines = [
-        f"{key}={quoted(updated)}" if line.strip().startswith(key + "=") else line
+        f"{key}={quoted(updated)}"
+        if not line.lstrip().startswith("#") and line.strip().startswith(key + "=")
+        else line
         for line in lines
     ]
     active[key] = updated
 
-rewritten = []
-for text in lines:
-    stripped = text.strip()
-    if stripped.startswith("PRESETS=") and "fallback" not in stripped and "default" in stripped:
-        text = stripped[:-1].rstrip() + " 'fallback')"
-        if not text.startswith("PRESETS=("):
-            text = stripped
-    rewritten.append(text)
-lines = rewritten
-
-def ensure(key, value):
-    if key in active:
-        return
-    lines.append(f"{key}={quoted(value)}")
-    active[key] = value
-
-default_uki = active.get("default_uki", "")
-if default_uki:
-    fallback_uki = active.get("fallback_uki", "")
-    if not fallback_uki or fallback_uki == default_uki:
-        if default_uki.endswith(".efi"):
-            fallback_uki = default_uki[:-4] + "-fallback.efi"
-        else:
-            fallback_uki = default_uki + "-fallback"
-        if "fallback_uki" in active:
-            lines = [
-                f"fallback_uki={quoted(fallback_uki)}" if line.strip().startswith("fallback_uki=") else line
-                for line in lines
-            ]
-            active["fallback_uki"] = fallback_uki
-        else:
-            ensure("fallback_uki", fallback_uki)
-    default_image = active.get("default_image", "")
-    if default_image and "fallback_image" not in active:
-        suffix = ".img" if default_image.endswith(".img") else ""
-        stem = default_image[:-4] if suffix else default_image
-        ensure("fallback_image", stem + "-fallback" + suffix)
-    options = active.get("fallback_options", "")
-    if "-S autodetect" not in options:
-        options = ("-S autodetect " + options).strip()
-    if "--splash" not in options:
-        options = (options + " --splash " + splash).strip()
-    if "fallback_options" in active:
-        lines = [
-            f"fallback_options={quoted(options)}" if line.strip().startswith("fallback_options=") else line
-            for line in lines
-        ]
-    else:
-        ensure("fallback_options", options)
-
 text = "\n".join(lines)
 if original.endswith("\n") or text:
     text += "\n"
-pathlib.Path(path).write_text(text, encoding="utf-8")
 if arch in text:
     raise SystemExit(f"02os-apply-boot-splash: {path} still names the Arch splash")
+
+if text != original:
+    mode = stat.S_IMODE(path.stat().st_mode)
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", dir=str(path.parent))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(text)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.chmod(tmp_name, mode)
+        os.replace(tmp_name, path)
+    except BaseException:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
+    print("CHANGED")
 PY
 }
 
+changed_presets=()
 for preset in "${presets[@]}"; do
-  rewrite_preset "${preset}"
+  status="$(rewrite_preset "${preset}")"
+  if [[ "${status}" == "CHANGED" ]]; then
+    changed_presets+=("$(basename "${preset}" .preset)")
+  fi
 done
+
+if [[ "${rebuild_changed}" -eq 1 && -z "${prefix}" && ${#changed_presets[@]} -gt 0 ]]; then
+  if command -v mkinitcpio >/dev/null 2>&1; then
+    for pkgbase in "${changed_presets[@]}"; do
+      mkinitcpio -p "${pkgbase}"
+    done
+  fi
+fi

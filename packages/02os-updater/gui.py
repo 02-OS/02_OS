@@ -122,7 +122,11 @@ class UpdateApp(Adw.Application):
         self.install_btn.add_css_class("suggested-action")
         self.overview.add(row)
         self.guide = Adw.ActionRow(title="Recovery guidance")
-        self.guide.set_subtitle("Use an authenticated recovery image if the system cannot start.")
+        self.guide.set_subtitle(
+            "Verify /var/log/pacman.log and boot entries, then run "
+            "'sudo /usr/bin/python -I /usr/lib/02os-updater/daemon.py recover' "
+            "to clear recovery mode, or use an authenticated recovery image if the system cannot start."
+        )
         self.recovery.add(self.guide)
         self.log = Adw.ActionRow(title="Transaction log", subtitle="/var/log/pacman.log")
         self.recovery.add(self.log)

@@ -1,6 +1,6 @@
 [Unit]
 Description=02 Agent Runtime Daemon (Repository Intelligence & MCP Service)
-Documentation=https://github.com/csy20/02_OS
+Documentation=https://github.com/02-OS/02_OS
 # GDM 50 creates a transient greeter account with no writable user home.
 # The repository daemon belongs to signed-in users, not the login screen.
 ConditionUser=!@system

@@ -899,10 +899,22 @@ class OSProfileTests(unittest.TestCase):
             "usr/local/bin/02os-apply-boot-splash",
             "usr/local/bin/02os-check-installed-session",
             "usr/share/libalpm/hooks/50-02os-boot-splash.hook",
+            "usr/share/libalpm/hooks/95-02os-boot-splash-new-kernel.hook",
+            "usr/share/gnome-background-properties/02os.xml",
         ):
             destination = source / rel
             destination.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(OVERLAY / rel, destination)
+        for rel_dir in (
+            "usr/share/gnome-shell/extensions/02-shell-theme@02os",
+            "usr/share/gnome-shell/theme/02os",
+            "usr/share/02os/appearance",
+            "usr/share/gnome-control-center/keybindings",
+            "etc/skel/.config/gtk-3.0",
+            "etc/skel/.config/gtk-4.0",
+            "etc/skel/.config/gnome-shell",
+        ):
+            shutil.copytree(OVERLAY / rel_dir, source / rel_dir, dirs_exist_ok=True)
         (source / "etc/dconf/profile").mkdir(parents=True)
         (source / "etc/dconf/profile/user").write_text("user-db:user\nsystem-db:local\n")
         (source / "etc/dconf/db/local").write_bytes(b"db")

@@ -179,55 +179,95 @@ fn read_dbus_reply(stream: &mut UnixStream, want_serial: u32) -> Result<(u8, Vec
             // SIGNAL: keep waiting for our METHOD_RETURN / ERROR.
             continue;
         }
-        let mut reply_serial = None;
-        let mut pos = 0usize;
-        while pos + 4 <= fields.len() {
-            pos = (pos + 7) & !7;
-            if pos >= fields.len() {
-                break;
-            }
-            let code = fields[pos];
-            pos += 1;
-            if pos >= fields.len() {
-                break;
-            }
-            let sig_len = fields[pos] as usize;
-            pos += 1 + sig_len + 1;
-            if pos > fields.len() {
-                break;
-            }
-            let sig_byte = fields[pos - sig_len - 1];
-            pos = (pos + 3) & !3;
-            match sig_byte {
-                b'u' if pos + 4 <= fields.len() => {
-                    let v = u32::from_le_bytes([
-                        fields[pos],
-                        fields[pos + 1],
-                        fields[pos + 2],
-                        fields[pos + 3],
-                    ]);
-                    if code == 5 {
-                        reply_serial = Some(v);
-                    }
-                    pos += 4;
-                }
-                b's' | b'o' if pos + 4 <= fields.len() => {
-                    let slen = u32::from_le_bytes([
-                        fields[pos],
-                        fields[pos + 1],
-                        fields[pos + 2],
-                        fields[pos + 3],
-                    ]) as usize;
-                    pos += 4 + slen + 1;
-                }
-                _ => break,
-            }
-        }
+        let reply_serial = parse_reply_serial(fields);
         if reply_serial == Some(want_serial) {
             return Ok((msg_type, body));
         }
     }
     Err(unavailable_err())
+}
+
+fn parse_reply_serial(fields: &[u8]) -> Option<u32> {
+    let mut reply_serial = None;
+    let mut pos = 0usize;
+    while pos + 4 <= fields.len() {
+        pos = (pos + 7) & !7;
+        if pos >= fields.len() {
+            break;
+        }
+        let code = fields[pos];
+        pos += 1;
+        if pos >= fields.len() {
+            break;
+        }
+        let sig_len = fields[pos] as usize;
+        let sig_start = pos + 1;
+        let sig_end = sig_start + sig_len + 1;
+        if sig_len == 0 || sig_end > fields.len() {
+            break;
+        }
+        let sig_byte = fields[sig_start];
+        pos = sig_end;
+        match sig_byte {
+            b'g' => {
+                if pos >= fields.len() {
+                    break;
+                }
+                let slen = fields[pos] as usize;
+                pos += 1 + slen + 1;
+            }
+            b'y' => {
+                if pos >= fields.len() {
+                    break;
+                }
+                pos += 1;
+            }
+            b'n' | b'q' => {
+                pos = (pos + 1) & !1;
+                if pos + 2 > fields.len() {
+                    break;
+                }
+                pos += 2;
+            }
+            b'u' | b'i' | b'b' | b'h' => {
+                pos = (pos + 3) & !3;
+                if pos + 4 > fields.len() {
+                    break;
+                }
+                if sig_byte == b'u' && code == 5 {
+                    reply_serial = Some(u32::from_le_bytes([
+                        fields[pos],
+                        fields[pos + 1],
+                        fields[pos + 2],
+                        fields[pos + 3],
+                    ]));
+                }
+                pos += 4;
+            }
+            b's' | b'o' => {
+                pos = (pos + 3) & !3;
+                if pos + 4 > fields.len() {
+                    break;
+                }
+                let slen = u32::from_le_bytes([
+                    fields[pos],
+                    fields[pos + 1],
+                    fields[pos + 2],
+                    fields[pos + 3],
+                ]) as usize;
+                pos += 4 + slen + 1;
+            }
+            b'x' | b't' | b'd' => {
+                pos = (pos + 7) & !7;
+                if pos + 8 > fields.len() {
+                    break;
+                }
+                pos += 8;
+            }
+            _ => break,
+        }
+    }
+    reply_serial
 }
 
 fn read_first_dbus_string(body: &[u8]) -> Option<String> {
@@ -343,4 +383,32 @@ pub(crate) fn session_inspect_element(session_address: Option<&str>, id: &str) -
 
 fn unavailable_err() -> AgentError {
     AgentError::General("AT-SPI tree is not available to this process".into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_reply_serial_handles_signature_header_field() {
+        let mut fields = Vec::new();
+        // Field 1: SIGNATURE (code 8), variant sig "g", value "s" (1-byte length + "s" + NUL)
+        fields.push(8);
+        fields.push(1);
+        fields.push(b'g');
+        fields.push(0);
+        fields.push(1);
+        fields.push(b's');
+        fields.push(0);
+        // Align to 8-byte struct boundary before next header field
+        fields.resize((fields.len() + 7) & !7, 0);
+        // Field 2: REPLY_SERIAL (code 5), variant sig "u", value 42u32
+        fields.push(5);
+        fields.push(1);
+        fields.push(b'u');
+        fields.push(0);
+        fields.extend_from_slice(&42u32.to_le_bytes());
+
+        assert_eq!(parse_reply_serial(&fields), Some(42));
+    }
 }

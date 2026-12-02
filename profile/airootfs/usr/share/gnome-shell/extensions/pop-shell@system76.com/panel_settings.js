@@ -24,9 +24,11 @@ export class Indicator {
         });
         if (ext.settings.tile_by_default()) {
             this.button.icon = button_icon_auto_on;
+            this.button.accessible_name = _('Window Tiling: On');
         }
         else {
             this.button.icon = button_icon_auto_off;
+            this.button.accessible_name = _('Window Tiling: Off');
         }
         this.button.add_child(this.button.icon);
         let bm = this.button.menu;
@@ -74,9 +76,6 @@ function settings_button(menu) {
         if (path) {
             spawn([path]);
         }
-        else {
-            spawn(['xdg-open', 'https://support.system76.com/articles/pop-keyboard-shortcuts/']);
-        }
         menu.close();
     });
     item.label.get_clutter_text().set_margin_left(12);
@@ -110,9 +109,6 @@ function shortcuts(menu) {
         let path = GLib.find_program_in_path('pop-shell-shortcuts');
         if (path) {
             spawn([path]);
-        }
-        else {
-            spawn(['xdg-open', 'https://support.system76.com/articles/pop-keyboard-shortcuts/']);
         }
         menu.close();
     });

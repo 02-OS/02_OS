@@ -1,6 +1,7 @@
-use agent_core::Result;
+use agent_core::{AgentError, Result};
 use agent_daemon::{
-    decide_rpc, publish_daemon_status, resolve_mcp_repo_path, status_rpc, DaemonSocket, RepoWatcher,
+    decide_rpc, publish_daemon_status, resolve_mcp_repo_path, status_rpc_for_peer, DaemonSocket,
+    RepoWatcher,
 };
 use agent_mcp::McpServer;
 use agent_skills::{AgentId, SessionPolicy, SharedContextScope, Skill};
@@ -72,13 +73,40 @@ fn parse_session_policy(val: &serde_json::Value) -> Option<SessionPolicy> {
     ))
 }
 
-fn normalize_watch_path(raw: &str) -> PathBuf {
-    let path = PathBuf::from(raw);
+fn validate_watch_path(raw: &str, require_existing_dir: bool) -> Result<PathBuf> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err(AgentError::Security(
+            "watch path must not be empty".to_string(),
+        ));
+    }
+    let path = PathBuf::from(trimmed);
+    if !path.is_absolute() {
+        return Err(AgentError::Security(
+            "watch path must be an absolute path".to_string(),
+        ));
+    }
+    if require_existing_dir {
+        let canonical = std::fs::canonicalize(&path).map_err(|err| {
+            AgentError::Security(format!("invalid watch path {}: {err}", path.display()))
+        })?;
+        if !canonical.is_dir() {
+            return Err(AgentError::Security(format!(
+                "watch path is not a directory: {}",
+                canonical.display()
+            )));
+        }
+        if let Ok(repo) = agent_git::GitRepo::open(&canonical) {
+            let root = repo.root_path();
+            return Ok(std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf()));
+        }
+        return Ok(canonical);
+    }
     if let Ok(repo) = agent_git::GitRepo::open(&path) {
         let root = repo.root_path();
-        return std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+        return Ok(std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf()));
     }
-    std::fs::canonicalize(&path).unwrap_or(path)
+    Ok(std::fs::canonicalize(&path).unwrap_or(path))
 }
 
 #[derive(Parser, Debug)]
@@ -312,28 +340,35 @@ fn main() -> Result<()> {
                             // No id member: notification. Never write a response,
                             // including unknown methods and bad versions.
                             if !has_id {
-                                if jsonrpc_ok && params_ok && !method.is_empty() {
+                                if jsonrpc_ok && params_ok && !method.is_empty() && !is_mcp_session
+                                {
                                     match method.as_str() {
                                         "daemon/watch" => {
                                             let path_str =
                                                 req_val["params"]["path"].as_str().unwrap_or("");
-                                            if let Err(err) =
-                                                watcher_conn.add(normalize_watch_path(path_str))
+                                            match validate_watch_path(path_str, true)
+                                                .and_then(|path| watcher_conn.add(path))
                                             {
-                                                eprintln!(
-                                                    "02-agentd: daemon/watch {path_str}: {err}"
-                                                );
+                                                Ok(_) => {}
+                                                Err(err) => {
+                                                    eprintln!(
+                                                        "02-agentd: daemon/watch {path_str}: {err}"
+                                                    );
+                                                }
                                             }
                                         }
                                         "daemon/unwatch" => {
                                             let path_str =
                                                 req_val["params"]["path"].as_str().unwrap_or("");
-                                            if let Err(err) =
-                                                watcher_conn.remove(&normalize_watch_path(path_str))
+                                            match validate_watch_path(path_str, false)
+                                                .and_then(|path| watcher_conn.remove(&path))
                                             {
-                                                eprintln!(
-                                                    "02-agentd: daemon/unwatch {path_str}: {err}"
-                                                );
+                                                Ok(_) => {}
+                                                Err(err) => {
+                                                    eprintln!(
+                                                        "02-agentd: daemon/unwatch {path_str}: {err}"
+                                                    );
+                                                }
                                             }
                                         }
                                         _ => {}
@@ -360,18 +395,34 @@ fn main() -> Result<()> {
                             // Daemon management extension methods
                             let response = match method.as_str() {
                                 "daemon/watch" => {
-                                    let path_str = req_val["params"]["path"].as_str().unwrap_or("");
-                                    let path = normalize_watch_path(path_str);
-                                    Some(watch_result_response(id, "added", watcher_conn.add(path)))
+                                    if is_mcp_session {
+                                        Some(json!({
+                                            "jsonrpc": "2.0",
+                                            "id": id,
+                                            "error": { "code": -32000, "message": "security policy violation: MCP session cannot invoke daemon/watch" }
+                                        }))
+                                    } else {
+                                        let path_str =
+                                            req_val["params"]["path"].as_str().unwrap_or("");
+                                        let outcome = validate_watch_path(path_str, true)
+                                            .and_then(|path| watcher_conn.add(path));
+                                        Some(watch_result_response(id, "added", outcome))
+                                    }
                                 }
                                 "daemon/unwatch" => {
-                                    let path_str = req_val["params"]["path"].as_str().unwrap_or("");
-                                    let path = normalize_watch_path(path_str);
-                                    Some(watch_result_response(
-                                        id,
-                                        "removed",
-                                        watcher_conn.remove(&path),
-                                    ))
+                                    if is_mcp_session {
+                                        Some(json!({
+                                            "jsonrpc": "2.0",
+                                            "id": id,
+                                            "error": { "code": -32000, "message": "security policy violation: MCP session cannot invoke daemon/unwatch" }
+                                        }))
+                                    } else {
+                                        let path_str =
+                                            req_val["params"]["path"].as_str().unwrap_or("");
+                                        let outcome = validate_watch_path(path_str, false)
+                                            .and_then(|path| watcher_conn.remove(&path));
+                                        Some(watch_result_response(id, "removed", outcome))
+                                    }
                                 }
                                 "daemon/list_watched" => match watcher_conn.list() {
                                     Ok(list) => Some(json!({
@@ -385,14 +436,24 @@ fn main() -> Result<()> {
                                         "error": { "code": -32000, "message": err.to_string() }
                                     })),
                                 },
-                                "daemon/status" => match watcher_conn.list() {
-                                    Ok(list) => Some(status_rpc(id, &list)),
-                                    Err(err) => Some(json!({
-                                        "jsonrpc": "2.0",
-                                        "id": id,
-                                        "error": { "code": -32000, "message": err.to_string() }
-                                    })),
-                                },
+                                "daemon/status" => {
+                                    if is_mcp_session {
+                                        Some(json!({
+                                            "jsonrpc": "2.0",
+                                            "id": id,
+                                            "error": { "code": -32000, "message": "security policy violation: MCP session cannot invoke daemon/status" }
+                                        }))
+                                    } else {
+                                        match watcher_conn.list() {
+                                            Ok(list) => Some(status_rpc_for_peer(id, &list, false)),
+                                            Err(err) => Some(json!({
+                                                "jsonrpc": "2.0",
+                                                "id": id,
+                                                "error": { "code": -32000, "message": err.to_string() }
+                                            })),
+                                        }
+                                    }
+                                }
                                 "daemon/decide" => {
                                     if is_mcp_session {
                                         Some(json!({
@@ -503,5 +564,28 @@ fn watch_result_response(
             "id": id,
             "error": { "code": -32000, "message": err.to_string() }
         }),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn validate_watch_path_rejects_empty_relative_and_missing_paths() {
+        assert!(validate_watch_path("", true).is_err());
+        assert!(validate_watch_path("   ", true).is_err());
+        assert!(validate_watch_path("relative/path", true).is_err());
+        assert!(validate_watch_path("", false).is_err());
+        assert!(validate_watch_path("relative/path", false).is_err());
+
+        let missing = std::env::temp_dir().join("02-agent-missing-watch-dir-999999");
+        assert!(validate_watch_path(&missing.display().to_string(), true).is_err());
+        // Unwatch permits removing a previously watched absolute path even if deleted.
+        assert!(validate_watch_path(&missing.display().to_string(), false).is_ok());
+
+        let existing = std::env::temp_dir();
+        let validated = validate_watch_path(&existing.display().to_string(), true).unwrap();
+        assert!(validated.is_dir());
     }
 }

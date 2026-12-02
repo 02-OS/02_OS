@@ -271,6 +271,8 @@ class Transaction:
             self.scratch.cleanup()
 
     def check(self, data):
+        if not TRUST.exists():
+            raise UpdateError("trust-not-configured")
         trust = read_json(root_path(TRUST), 16384)
         fingerprints = trust.get("fingerprints", [])
         self.channel = trust.get("channel", "")

@@ -610,7 +610,7 @@ impl HostKind {
     }
 }
 
-fn os_release_names_product(text: &str) -> bool {
+fn os_release_field<'a>(text: &'a str, target_key: &str) -> Option<&'a str> {
     for raw in text.lines() {
         let line = raw.trim();
         if line.is_empty() || line.starts_with('#') {
@@ -619,7 +619,7 @@ fn os_release_names_product(text: &str) -> bool {
         let Some((key, value)) = line.split_once('=') else {
             continue;
         };
-        if key.trim() != "NAME" {
+        if key.trim() != target_key {
             continue;
         }
         let value = value.trim();
@@ -631,10 +631,23 @@ fn os_release_names_product(text: &str) -> bool {
                     .strip_prefix('\'')
                     .and_then(|rest| rest.strip_suffix('\''))
             })
-            .unwrap_or(value);
-        return value == "02_OS";
+            .unwrap_or(value)
+            .trim();
+        if !value.is_empty() {
+            return Some(value);
+        }
     }
-    false
+    None
+}
+
+fn os_release_names_product(text: &str) -> bool {
+    os_release_field(text, "NAME") == Some("02_OS")
+}
+
+fn os_release_display_name(text: &str) -> Option<String> {
+    os_release_field(text, "PRETTY_NAME")
+        .or_else(|| os_release_field(text, "NAME"))
+        .map(ToOwned::to_owned)
 }
 
 /// Live ISO runtime detection.
@@ -661,9 +674,14 @@ impl LiveEnvironmentInfo {
             HostKind::Installed => {
                 "Running on installed 02_OS system with persistent storage.".to_string()
             }
-            HostKind::Unidentified => {
-                "Host is not the 02_OS live image and os-release NAME is not 02_OS.".to_string()
-            }
+            HostKind::Unidentified => match os_release_display_name(&os_release) {
+                Some(distro) => format!(
+                    "Running on {distro} host with persistent storage (os-release NAME is not 02_OS)."
+                ),
+                None => {
+                    "Host is not the 02_OS live image and os-release NAME is not 02_OS.".to_string()
+                }
+            },
         };
 
         Self {
@@ -671,6 +689,19 @@ impl LiveEnvironmentInfo {
             live_overlay_detected: has_bootmnt || has_archiso_airootfs,
             host_kind,
             details,
+        }
+    }
+
+    pub fn distribution_label(&self) -> String {
+        match self.host_kind {
+            HostKind::Live | HostKind::Installed => self.host_kind.label().to_string(),
+            HostKind::Unidentified => {
+                let os_release = read_os_release();
+                match os_release_display_name(&os_release) {
+                    Some(distro) => format!("{distro} (Persistent Host Storage)"),
+                    None => self.host_kind.label().to_string(),
+                }
+            }
         }
     }
 }

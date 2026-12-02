@@ -177,12 +177,61 @@ def load_apps():
     return apps
 
 
-def app_matches_query(app, query):
-    needle = query.casefold()
+MAX_RESULTS = 12
+
+
+def app_match_rank(app, query):
+    """Return a deterministic sort key (tier, name_lower, path) or None if unmatched."""
+    needle = query.casefold().strip()
+    name_lower = app.get("name", "").casefold()
+    path = app.get("path", "")
+    if not needle:
+        return (0, name_lower, path)
+
+    if name_lower == needle:
+        return (0, name_lower, path)
+    if name_lower.startswith(needle):
+        return (1, name_lower, path)
+    words = [part for part in name_lower.replace("-", " ").replace("_", " ").split() if part]
+    if any(word.startswith(needle) for word in words):
+        return (2, name_lower, path)
+    if needle in name_lower:
+        return (3, name_lower, path)
+
+    generic_lower = app.get("generic_name", "").casefold()
+    kw_lower = [kw.casefold() for kw in app.get("keywords", [])]
+    if (
+        generic_lower == needle
+        or generic_lower.startswith(needle)
+        or any(kw == needle or kw.startswith(needle) for kw in kw_lower)
+    ):
+        return (4, name_lower, path)
+
+    exec_lower = app.get("exec", "").casefold()
+    if needle in generic_lower or any(needle in kw for kw in kw_lower) or needle in exec_lower:
+        return (5, name_lower, path)
+
     blob = app.get("search_blob")
-    if blob is not None:
-        return needle in blob
-    return needle in app.get("name", "").casefold()
+    if blob is not None and needle in blob:
+        return (6, name_lower, path)
+    return None
+
+
+def app_matches_query(app, query):
+    return app_match_rank(app, query) is not None
+
+
+def search_apps(apps, query, limit=MAX_RESULTS):
+    needle = (query or "").strip()
+    if not needle:
+        return apps[:limit]
+    scored = []
+    for app in apps:
+        rank = app_match_rank(app, needle)
+        if rank is not None:
+            scored.append((rank, app))
+    scored.sort(key=lambda item: item[0])
+    return [app for _, app in scored[:limit]]
 
 
 def emit(payload):
@@ -227,11 +276,8 @@ def main():
         if not isinstance(message, dict):
             continue
         if "Search" in message:
-            query = str(message.get("Search") or "").casefold()
-            if query:
-                matched = [app for app in apps if app_matches_query(app, query)]
-            else:
-                matched = list(apps)
+            query = str(message.get("Search") or "")
+            matched = search_apps(apps, query)
             current = matched
             emit({"Update": [result_row(index, app) for index, app in enumerate(matched)]})
         elif "Activate" in message:

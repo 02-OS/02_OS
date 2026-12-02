@@ -73,6 +73,9 @@ export class Search {
                 return key === 'Up' || key === 'ISO_Left_Tab' || (ctrlKey && key === 'K') || (ctrlKey && key === 'P');
             };
             const up_arrow = () => {
+                if (this.widgets.length === 0) {
+                    return;
+                }
                 if (0 < this.active_id) {
                     this.select_id(this.active_id - 1);
                 }
@@ -81,6 +84,9 @@ export class Search {
                 }
             };
             const down_arrow = () => {
+                if (this.widgets.length === 0) {
+                    return;
+                }
                 if (this.active_id + 1 < this.widgets.length) {
                     this.select_id(this.active_id + 1);
                 }
@@ -279,12 +285,23 @@ export class Search {
     unselect() {
         this.widgets[this.active_id]?.remove_style_pseudo_class('select');
     }
-    append_search_option(option) {
+    append_search_option(option, { feedback = false } = {}) {
         const id = this.widgets.length;
+        const { widget, shortcut } = option;
+        if (feedback) {
+            shortcut.hide();
+            widget.reactive = false;
+            widget.can_focus = false;
+            widget.add_style_class_name('pop-shell-search-feedback');
+            this.list.add_child(widget);
+            this.cleanup();
+            this.list.show();
+            this.scroller.set_policy(St.PolicyType.NEVER, St.PolicyType.AUTOMATIC);
+            return;
+        }
         if (id !== 0) {
             this.list.add_child(Lib.separator());
         }
-        const { widget, shortcut } = option;
         if (id < 9) {
             shortcut.set_text(`Ctrl + ${id + 1}`);
             shortcut.show();

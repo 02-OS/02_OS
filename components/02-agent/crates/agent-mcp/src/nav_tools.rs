@@ -525,13 +525,15 @@ fn read_capped(pipe: Option<impl std::io::Read>, cap: usize) -> String {
         return String::new();
     };
     let mut buf = Vec::new();
-    let mut chunk = [0u8; 1024];
-    while buf.len() < cap {
+    let mut chunk = [0u8; 4096];
+    loop {
         match std::io::Read::read(&mut pipe, &mut chunk) {
             Ok(0) => break,
             Ok(read) => {
-                let take = read.min(cap - buf.len());
-                buf.extend_from_slice(&chunk[..take]);
+                if buf.len() < cap {
+                    let take = read.min(cap - buf.len());
+                    buf.extend_from_slice(&chunk[..take]);
+                }
             }
             Err(_) => break,
         }
@@ -1045,5 +1047,23 @@ mod tests {
         assert!(!valid_test_filter("auth; rm -rf /"));
         assert!(!valid_test_filter("$(id)"));
         assert!(!valid_test_filter("a b"));
+    }
+
+    #[test]
+    fn read_capped_drains_pipe_without_sigpipe() {
+        let mut child = Command::new("/bin/sh")
+            .args([
+                "-c",
+                "i=0; while [ $i -lt 512 ]; do printf '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\\n'; i=$((i+1)); done",
+            ])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("spawn /bin/sh");
+        let stdout = child.stdout.take();
+        let captured = read_capped(stdout, 1024);
+        let status = child.wait().expect("wait child");
+        assert!(status.success(), "child exited with {status:?}");
+        assert_eq!(captured.len(), 1024);
     }
 }

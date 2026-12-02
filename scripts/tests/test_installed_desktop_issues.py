@@ -42,13 +42,14 @@ def package_names(path):
     return names
 
 
-def write_desktop(path, name, generic="", keywords="", executable="true"):
+def write_desktop(path, name, generic="", keywords="", executable="true", comment=""):
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(
         "[Desktop Entry]\n"
         "Type=Application\n"
         f"Name={name}\n"
         f"GenericName={generic}\n"
+        f"Comment={comment}\n"
         f"Keywords={keywords}\n"
         f"Exec={executable}\n",
         encoding="utf-8",
@@ -280,6 +281,142 @@ default_options="--splash /usr/share/systemd/bootctl/splash-arch.bmp"
         self.assertEqual(first["launcher"], "launcher-ready")
         self.assertEqual(first["firmware"], "firmware-plugin-absent")
         self.assertTrue(first["boot"].startswith("splash-"))
+
+    def test_non_uki_preset_keeps_fallback_uki_commented_and_valid_shell(self):
+        non_uki = """\
+# mkinitcpio preset file for the 'linux' package
+ALL_kver="/boot/vmlinuz-linux"
+PRESETS=('default' 'fallback')
+default_image="/boot/initramfs-linux.img"
+#default_uki="/efi/EFI/Linux/arch-linux.efi"
+#default_options="--splash /usr/share/systemd/bootctl/splash-arch.bmp"
+fallback_image="/boot/initramfs-linux-fallback.img"
+#fallback_uki="/efi/EFI/Linux/arch-linux-fallback.efi"
+fallback_options="-S autodetect"
+"""
+        with tempfile.TemporaryDirectory(prefix="02os-non-uki-") as tmp:
+            root = Path(tmp)
+            splash = root / "usr/share/02os/boot-splash.bmp"
+            splash.parent.mkdir(parents=True)
+            shutil.copyfile(OVERLAY / "usr/share/02os/boot-splash.bmp", splash)
+            preset = root / "etc/mkinitcpio.d/linux.preset"
+            preset.parent.mkdir(parents=True)
+            preset.write_text(non_uki, encoding="utf-8")
+            result = subprocess.run([str(SPLASH_SCRIPT), str(root)], text=True, capture_output=True, timeout=10)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            text = preset.read_text(encoding="utf-8")
+            self.assertIn('#fallback_uki="/efi/EFI/Linux/arch-linux-fallback.efi"', text)
+            self.assertNotIn("splash-arch.bmp", text)
+            syntax = subprocess.run(["bash", "-n", str(preset)], text=True, capture_output=True, timeout=10)
+            self.assertEqual(syntax.returncode, 0, syntax.stderr)
+            self.assertEqual(self.session.check_boot_splash(root), "splash-presets:1")
+
+    def test_boot_uki_places_fallback_in_boot_not_efi_and_preserves_inline_comment(self):
+        boot_uki = """\
+PRESETS=('default') # archinstall default
+default_uki="/boot/EFI/Linux/arch-linux.efi"
+default_options="--splash /usr/share/systemd/bootctl/splash-arch.bmp"
+#fallback_uki="/efi/EFI/Linux/arch-linux-fallback.efi"
+#fallback_options="-S autodetect"
+"""
+        with tempfile.TemporaryDirectory(prefix="02os-boot-uki-") as tmp:
+            root = Path(tmp)
+            splash = root / "usr/share/02os/boot-splash.bmp"
+            splash.parent.mkdir(parents=True)
+            shutil.copyfile(OVERLAY / "usr/share/02os/boot-splash.bmp", splash)
+            preset = root / "etc/mkinitcpio.d/linux.preset"
+            preset.parent.mkdir(parents=True)
+            preset.write_text(boot_uki, encoding="utf-8")
+            result = subprocess.run([str(SPLASH_SCRIPT), str(root)], text=True, capture_output=True, timeout=10)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            text = preset.read_text(encoding="utf-8")
+            self.assertIn("PRESETS=('default' 'fallback') # archinstall default", text)
+            self.assertIn('fallback_uki="/boot/EFI/Linux/arch-linux-fallback.efi"', text)
+            self.assertNotIn('fallback_uki="/efi/', text)
+            self.assertNotIn("splash-arch.bmp", text)
+            syntax = subprocess.run(["bash", "-n", str(preset)], text=True, capture_output=True, timeout=10)
+            self.assertEqual(syntax.returncode, 0, syntax.stderr)
+            self.assertEqual(self.session.check_boot_splash(root), "splash-presets:1")
+
+    def test_activate_theme_reapplies_boot_splash_after_bootloader_writes_arch_preset(self):
+        plugin_mod = load_module(OVERLAY / "usr/local/share/02os/archinstall_plugin.py", "archinstall_plugin_splash_test")
+        plugin = plugin_mod.Plugin()
+        with tempfile.TemporaryDirectory(prefix="02os-activate-theme-") as tmp:
+            root = Path(tmp)
+            (root / "etc/plymouth").mkdir(parents=True)
+            (root / "etc/plymouth/plymouthd.conf").write_text("[Daemon]\nTheme=02-zero-portal\n", encoding="utf-8")
+            (root / "etc/mkinitcpio.conf").write_text("HOOKS=(base systemd kms plymouth filesystems)\n", encoding="utf-8")
+            (root / "etc/mkinitcpio.d").mkdir(parents=True)
+            preset = root / "etc/mkinitcpio.d/linux.preset"
+            preset.write_text('PRESETS=(\'default\')\ndefault_image="/boot/initramfs-linux.img"\n', encoding="utf-8")
+            splash = root / "usr/share/02os/boot-splash.bmp"
+            splash.parent.mkdir(parents=True)
+            shutil.copyfile(OVERLAY / "usr/share/02os/boot-splash.bmp", splash)
+
+            calls = []
+
+            class FakeInstall:
+                target = root
+                _hooks = ["base", "systemd", "kms", "plymouth", "filesystems"]
+                _kernel_params = ["quiet", "splash"]
+
+                def arch_chroot(self, cmd):
+                    calls.append(cmd)
+                    if cmd == "/usr/local/bin/02os-apply-boot-splash":
+                        subprocess.run([str(SPLASH_SCRIPT), str(root)], check=True, timeout=10)
+
+                def mkinitcpio(self, flags):
+                    calls.append(("mkinitcpio", tuple(flags)))
+                    return True
+
+            inst = FakeInstall()
+            # 1. Early on_install run before add_bootloader.
+            plugin._activate_theme(inst)
+            self.assertEqual(calls.count("/usr/local/bin/02os-apply-boot-splash"), 1)
+            self.assertEqual(calls.count(("mkinitcpio", ("-P",))), 1)
+
+            # 2. Simulate archinstall add_bootloader(uki_enabled=True) writing Arch splash preset.
+            preset.write_text(
+                'PRESETS=(\'default\')\n'
+                'default_uki="/boot/EFI/Linux/arch-linux.efi"\n'
+                'default_options="--splash /usr/share/systemd/bootctl/splash-arch.bmp"\n'
+                '#fallback_uki="/boot/EFI/Linux/arch-linux-fallback.efi"\n'
+                '#fallback_options="-S autodetect"\n',
+                encoding="utf-8",
+            )
+
+            # 3. Late on_genfstab run MUST NOT hit the cache; it must rewrite preset & rebuild UKI!
+            plugin._activate_theme(inst)
+            self.assertEqual(calls.count("/usr/local/bin/02os-apply-boot-splash"), 2)
+            self.assertEqual(calls.count(("mkinitcpio", ("-P",))), 2)
+            updated = preset.read_text(encoding="utf-8")
+            self.assertNotIn("splash-arch.bmp", updated)
+            self.assertIn('fallback_uki="/boot/EFI/Linux/arch-linux-fallback.efi"', updated)
+            self.assertEqual(self.session.check_boot_splash(root), "splash-presets:1")
+
+    def test_launcher_ranks_exact_app_names_above_comment_matches(self):
+        with tempfile.TemporaryDirectory(prefix="02os-launcher-rank-") as tmp:
+            root = Path(tmp)
+            apps = root / "applications"
+            write_desktop(apps / "audio.desktop", "Audio Player", comment="Play audio files")
+            write_desktop(apps / "files.desktop", "Files", generic="File Manager")
+            write_desktop(apps / "net.desktop", "Advanced Network Configuration", comment="Manage network settings")
+            write_desktop(apps / "settings.desktop", "Settings", generic="Control Center")
+            for _ in range(2):
+                _, files = run_search(root, "files")
+                _, settings = run_search(root, "settings")
+                self.assertEqual(files[0], "Files", files)
+                self.assertEqual(settings[0], "Settings", settings)
+
+    def test_syslinux_splash_and_new_kernel_hook(self):
+        syslinux_splash = ROOT / "profile/syslinux/splash.png"
+        self.assertTrue(syslinux_splash.is_file())
+        self.assertEqual(syslinux_splash.read_bytes()[:8], b"\x89PNG\r\n\x1a\n")
+        self.assertNotEqual(syslinux_splash.stat().st_size, 45400)
+        new_hook = OVERLAY / "usr/share/libalpm/hooks/95-02os-boot-splash-new-kernel.hook"
+        self.assertTrue(new_hook.is_file())
+        self.assertGreater(new_hook.name, "90-mkinitcpio-install.hook")
+        self.assertIn("--rebuild-changed", new_hook.read_text(encoding="utf-8"))
 
 
 if __name__ == "__main__":
