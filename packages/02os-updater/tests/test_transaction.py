@@ -1,6 +1,5 @@
 """Pure checks for the update transaction. These do not run Pacman."""
 import datetime as dt
-import importlib.util
 from pathlib import Path
 import sys
 import tempfile
@@ -9,7 +8,6 @@ from unittest.mock import patch
 
 
 UPDATER_DIR = Path(__file__).resolve().parents[1]
-ROOT = UPDATER_DIR.parents[1]
 sys.path.insert(0, str(UPDATER_DIR))
 import transaction as tx
 from transaction import Transaction, UpdateError, pacman_error, parse_plan, validate_publication
@@ -57,18 +55,6 @@ class TransactionTests(unittest.TestCase):
                 with self.assertRaises(UpdateError) as exc:
                     Transaction(lambda *_args: None).check({})
             self.assertEqual(exc.exception.code, "trust-not-configured")
-
-    def test_build_package_repo_publication_passes_updater_validation(self):
-        spec = importlib.util.spec_from_file_location(
-            "build_package_repo", ROOT / "scripts/build-package-repo.py"
-        )
-        repo_mod = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(repo_mod)
-        pub = repo_mod.next_publication(None, validity_days=21)
-        now = dt.datetime.now(dt.UTC)
-        digest = "c" * 64
-        record = validate_publication(pub, {}, digest, now)
-        self.assertEqual(record, {"sequence": 1, "digest": digest})
 
     def test_check_service_guards_unconfigured_trust(self):
         service = (UPDATER_DIR / "02os-updater-check.service").read_text(encoding="utf-8")

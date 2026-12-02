@@ -391,22 +391,12 @@ mod tests {
 
     #[test]
     fn parse_reply_serial_handles_signature_header_field() {
-        let mut fields = Vec::new();
         // Field 1: SIGNATURE (code 8), variant sig "g", value "s" (1-byte length + "s" + NUL)
-        fields.push(8);
-        fields.push(1);
-        fields.push(b'g');
-        fields.push(0);
-        fields.push(1);
-        fields.push(b's');
-        fields.push(0);
+        let mut fields = vec![8, 1, b'g', 0, 1, b's', 0];
         // Align to 8-byte struct boundary before next header field
         fields.resize((fields.len() + 7) & !7, 0);
         // Field 2: REPLY_SERIAL (code 5), variant sig "u", value 42u32
-        fields.push(5);
-        fields.push(1);
-        fields.push(b'u');
-        fields.push(0);
+        fields.extend_from_slice(&[5, 1, b'u', 0]);
         fields.extend_from_slice(&42u32.to_le_bytes());
 
         assert_eq!(parse_reply_serial(&fields), Some(42));
