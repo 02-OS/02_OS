@@ -1,5 +1,7 @@
 #!/bin/bash
 # Replace the Arch unified-kernel splash before mkinitcpio builds an image.
+# Uses only base utilities (bash, awk, grep, coreutils) so it runs safely
+# inside minimal chroots during archinstall before python is installed.
 # A missing preset directory is not an error: the kernel package may not be
 # unpacked yet. Later kernel installs run this via 50- and 95- pacman hooks.
 set -euo pipefail
@@ -64,199 +66,257 @@ rewrite_preset() {
     echo "02os-apply-boot-splash: refusing non-regular preset ${preset}" >&2
     exit 1
   fi
-  python3 - "$preset" "$splash_path" "$arch_splash" <<'PY'
-import os
-import pathlib
-import re
-import stat
-import sys
-import tempfile
 
-path_str, splash, arch = sys.argv[1:]
-path = pathlib.Path(path_str)
-original = path.read_text(encoding="utf-8")
-assignment = re.compile(r"^([A-Za-z0-9_]+)=(.*)$")
-presets_re = re.compile(r"^(\s*PRESETS=\([^)]*)\)(.*)$")
-commented_key_re = re.compile(r"^(\s*)#\s*([A-Za-z0-9_]+)=(.*)$")
+  local tmp before_sum after_sum
+  tmp="$(mktemp "${preset_dir}/.$(basename -- "${preset}").XXXXXX")"
 
+  if ! awk -v splash="${splash_path}" -v arch="${arch_splash}" '
+    function ltrim(s) {
+      sub(/^[[:space:]]+/, "", s)
+      return s
+    }
+    function rtrim(s) {
+      sub(/[[:space:]]+$/, "", s)
+      return s
+    }
+    function trim(s) {
+      return rtrim(ltrim(s))
+    }
+    function replace_literal(str, find, repl,    out, pos, flen) {
+      out = ""
+      flen = length(find)
+      while ((pos = index(str, find)) > 0) {
+        out = out substr(str, 1, pos - 1) repl
+        str = substr(str, pos + flen)
+      }
+      return out str
+    }
+    function strip_inline_comment(raw,    i, ch, in_s, in_d, sq) {
+      sq = sprintf("%c", 39)
+      in_s = 0
+      in_d = 0
+      for (i = 1; i <= length(raw); i++) {
+        ch = substr(raw, i, 1)
+        if (ch == sq && !in_d) {
+          in_s = !in_s
+        } else if (ch == "\"" && !in_s) {
+          in_d = !in_d
+        } else if (ch == "#" && !in_s && !in_d) {
+          return trim(substr(raw, 1, i - 1))
+        }
+      }
+      return trim(raw)
+    }
+    function unquote(raw,    val, first, last, sq) {
+      sq = sprintf("%c", 39)
+      val = strip_inline_comment(raw)
+      if (length(val) >= 2) {
+        first = substr(val, 1, 1)
+        last = substr(val, length(val), 1)
+        if (first == last && (first == sq || first == "\"")) {
+          return substr(val, 2, length(val) - 2)
+        }
+      }
+      return val
+    }
+    function quoted(val,    sq) {
+      sq = sprintf("%c", 39)
+      val = trim(val)
+      while (length(val) > 0 && (substr(val, 1, 1) == "\"" || substr(val, 1, 1) == sq)) {
+        val = substr(val, 2)
+      }
+      while (length(val) > 0 && (substr(val, length(val), 1) == "\"" || substr(val, length(val), 1) == sq)) {
+        val = substr(val, 1, length(val) - 1)
+      }
+      return "\"" val "\""
+    }
+    function dirname_posix(p,    i) {
+      while (length(p) > 1 && substr(p, length(p), 1) == "/") {
+        p = substr(p, 1, length(p) - 1)
+      }
+      for (i = length(p); i >= 1; i--) {
+        if (substr(p, i, 1) == "/") {
+          if (i == 1) return "/"
+          return substr(p, 1, i - 1)
+        }
+      }
+      return "."
+    }
+    function derive_fallback_uki(u) {
+      if (length(u) >= 4 && substr(u, length(u) - 3) == ".efi") {
+        return substr(u, 1, length(u) - 4) "-fallback.efi"
+      }
+      return u "-fallback"
+    }
+    function is_active_key(line, key,    t) {
+      t = ltrim(line)
+      return (substr(t, 1, 1) != "#" && substr(t, 1, length(key) + 1) == key "=")
+    }
+    {
+      # Pass 1: replace Arch splash literal anywhere and collect active keys.
+      line = replace_literal($0, arch, splash)
+      lines[++n] = line
+      s = trim(line)
+      if (s != "" && substr(s, 1, 1) != "#" && s ~ /^[A-Za-z0-9_]+=/) {
+        eq = index(s, "=")
+        k = substr(s, 1, eq - 1)
+        v = substr(s, eq + 1)
+        if (!(k in active)) {
+          active_order[++num_active] = k
+        }
+        active[k] = unquote(v)
+      }
+    }
+    END {
+      sq = sprintf("%c", 39)
+      default_uki = ("default_uki" in active) ? active["default_uki"] : ""
+      default_image = ("default_image" in active) ? active["default_image"] : ""
 
-def strip_inline_comment(raw_value):
-    in_single = False
-    in_double = False
-    for idx, ch in enumerate(raw_value):
-        if ch == "'" and not in_double:
-            in_single = not in_single
-        elif ch == '"' and not in_single:
-            in_double = not in_double
-        elif ch == "#" and not in_single and not in_double:
-            return raw_value[:idx].strip()
-    return raw_value.strip()
+      if (default_uki != "") {
+        desired_fb_uki = derive_fallback_uki(default_uki)
+        default_parent = dirname_posix(default_uki)
+        uncomment["fallback_config"] = 1
+        uncomment["fallback_options"] = 1
+        uncomment["fallback_microcode"] = 1
+        if (default_image != "") {
+          uncomment["fallback_image"] = 1
+        }
 
+        # Pass 2 (UKI presets only): uncomment safe fallback_* lines without
+        # enabling a fallback_uki pointing into a different mountpoint.
+        for (i = 1; i <= n; i++) {
+          if (lines[i] ~ /^[[:space:]]*#[[:space:]]*[A-Za-z0-9_]+=/) {
+            h = index(lines[i], "#")
+            indent = substr(lines[i], 1, h - 1)
+            after_h = ltrim(substr(lines[i], h + 1))
+            eq = index(after_h, "=")
+            k = substr(after_h, 1, eq - 1)
+            rest = substr(after_h, eq + 1)
+            if (k == "fallback_uki") {
+              if (!("fallback_uki" in active)) {
+                cand = unquote(rest)
+                if (cand != "" && cand != default_uki && dirname_posix(cand) == default_parent) {
+                  lines[i] = indent "fallback_uki=" quoted(cand)
+                  active["fallback_uki"] = cand
+                } else {
+                  lines[i] = indent "fallback_uki=" quoted(desired_fb_uki)
+                  active["fallback_uki"] = desired_fb_uki
+                }
+                active_order[++num_active] = "fallback_uki"
+              }
+            } else if ((k in uncomment) && !(k in active)) {
+              lines[i] = indent k "=" rest
+              active[k] = unquote(rest)
+              active_order[++num_active] = k
+            }
+          }
+        }
 
-def unquote(raw_value):
-    val = strip_inline_comment(raw_value)
-    if len(val) >= 2 and val[0] == val[-1] and val[0] in ("'", '"'):
-        return val[1:-1]
-    return val
+        # Ensure active fallback_uki exists, differs from default_uki, and shares its directory.
+        cur_fb = ("fallback_uki" in active) ? active["fallback_uki"] : ""
+        if (cur_fb == "" || cur_fb == default_uki || dirname_posix(cur_fb) != default_parent) {
+          if ("fallback_uki" in active) {
+            for (i = 1; i <= n; i++) {
+              if (is_active_key(lines[i], "fallback_uki")) {
+                lines[i] = "fallback_uki=" quoted(desired_fb_uki)
+              }
+            }
+          } else {
+            lines[++n] = "fallback_uki=" quoted(desired_fb_uki)
+            active_order[++num_active] = "fallback_uki"
+          }
+          active["fallback_uki"] = desired_fb_uki
+        }
 
+        if (default_image != "" && !("fallback_image" in active)) {
+          if (length(default_image) >= 4 && substr(default_image, length(default_image) - 3) == ".img") {
+            fb_img = substr(default_image, 1, length(default_image) - 4) "-fallback.img"
+          } else {
+            fb_img = default_image "-fallback"
+          }
+          lines[++n] = "fallback_image=" quoted(fb_img)
+          active["fallback_image"] = fb_img
+          active_order[++num_active] = "fallback_image"
+        }
 
-def quoted(value):
-    return '"' + value.strip().strip('"').strip("'") + '"'
+        # Ensure PRESETS includes fallback while preserving any inline comment after ).
+        for (i = 1; i <= n; i++) {
+          if (lines[i] !~ /^[[:space:]]*#/ && lines[i] ~ /^[[:space:]]*PRESETS=\([^)]*\)/) {
+            rp = index(lines[i], ")")
+            head = substr(lines[i], 1, rp - 1)
+            tail = substr(lines[i], rp + 1)
+            if (index(head, "default") > 0 && index(head, "fallback") == 0) {
+              lines[i] = rtrim(head) " " sq "fallback" sq ")" tail
+            }
+          }
+        }
 
+        # Ensure fallback_options has both -S autodetect and --splash.
+        fb_opts = ("fallback_options" in active) ? active["fallback_options"] : ""
+        if (index(fb_opts, "-S autodetect") == 0) {
+          fb_opts = trim("-S autodetect " fb_opts)
+        }
+        if (index(fb_opts, "--splash") == 0) {
+          fb_opts = trim(fb_opts " --splash " splash)
+        }
+        if ("fallback_options" in active) {
+          for (i = 1; i <= n; i++) {
+            if (is_active_key(lines[i], "fallback_options")) {
+              lines[i] = "fallback_options=" quoted(fb_opts)
+            }
+          }
+        } else {
+          lines[++n] = "fallback_options=" quoted(fb_opts)
+          active_order[++num_active] = "fallback_options"
+        }
+        active["fallback_options"] = fb_opts
+      }
 
-def derive_fallback_uki(default_uki):
-    if default_uki.endswith(".efi"):
-        return default_uki[:-4] + "-fallback.efi"
-    return default_uki + "-fallback"
+      # Ensure every active *_options line names a splash.
+      for (idx = 1; idx <= num_active; idx++) {
+        k = active_order[idx]
+        if (k ~ /_options$/ && index(active[k], "--splash") == 0) {
+          updated = trim(active[k] " --splash " splash)
+          for (i = 1; i <= n; i++) {
+            if (is_active_key(lines[i], k)) {
+              lines[i] = k "=" quoted(updated)
+            }
+          }
+          active[k] = updated
+        }
+      }
 
+      for (i = 1; i <= n; i++) {
+        print lines[i]
+      }
+    }
+  ' "${preset}" > "${tmp}"; then
+    rm -f -- "${tmp}"
+    return 1
+  fi
 
-# Pass 1: replace Arch splash literal anywhere and inspect active assignments.
-lines = [raw.replace(arch, splash) for raw in original.splitlines()]
-active = {}
-for text in lines:
-    stripped = text.strip()
-    if not stripped or stripped.startswith("#"):
-        continue
-    match = assignment.match(stripped)
-    if match:
-        active[match.group(1)] = unquote(match.group(2))
+  if grep -Fq -- "${arch_splash}" "${tmp}"; then
+    rm -f -- "${tmp}"
+    echo "02os-apply-boot-splash: ${preset} still names the Arch splash" >&2
+    exit 1
+  fi
 
-default_uki = active.get("default_uki", "")
-default_image = active.get("default_image", "")
-
-if default_uki:
-    desired_fallback_uki = derive_fallback_uki(default_uki)
-    default_parent = pathlib.PurePosixPath(default_uki).parent
-    keys_to_uncomment = {"fallback_config", "fallback_options", "fallback_microcode"}
-    if default_image:
-        keys_to_uncomment.add("fallback_image")
-
-    # Pass 2 (UKI presets only): uncomment safe fallback_* lines without enabling
-    # a fallback_uki pointing into a different mountpoint (e.g. /efi vs /boot).
-    pass2 = []
-    for text in lines:
-        m = commented_key_re.match(text)
-        if m:
-            indent, key, rest = m.groups()
-            if key == "fallback_uki":
-                if "fallback_uki" not in active:
-                    cand = unquote(rest)
-                    if (
-                        cand
-                        and cand != default_uki
-                        and pathlib.PurePosixPath(cand).parent == default_parent
-                    ):
-                        pass2.append(f"{indent}fallback_uki={quoted(cand)}")
-                        active["fallback_uki"] = cand
-                    else:
-                        pass2.append(f"{indent}fallback_uki={quoted(desired_fallback_uki)}")
-                        active["fallback_uki"] = desired_fallback_uki
-                    continue
-            elif key in keys_to_uncomment and key not in active:
-                pass2.append(f"{indent}{key}={rest}")
-                active[key] = unquote(rest)
-                continue
-        pass2.append(text)
-    lines = pass2
-
-    # Ensure active fallback_uki exists, differs from default_uki, and shares its directory.
-    cur_fb = active.get("fallback_uki", "")
-    if (
-        not cur_fb
-        or cur_fb == default_uki
-        or pathlib.PurePosixPath(cur_fb).parent != default_parent
-    ):
-        if "fallback_uki" in active:
-            lines = [
-                f"fallback_uki={quoted(desired_fallback_uki)}"
-                if not line.lstrip().startswith("#") and line.strip().startswith("fallback_uki=")
-                else line
-                for line in lines
-            ]
-        else:
-            lines.append(f"fallback_uki={quoted(desired_fallback_uki)}")
-        active["fallback_uki"] = desired_fallback_uki
-
-    if default_image and "fallback_image" not in active:
-        suffix = ".img" if default_image.endswith(".img") else ""
-        stem = default_image[:-4] if suffix else default_image
-        fb_img = stem + "-fallback" + suffix
-        lines.append(f"fallback_image={quoted(fb_img)}")
-        active["fallback_image"] = fb_img
-
-    # Ensure PRESETS includes 'fallback' while preserving any inline comment after ')'.
-    rewritten = []
-    for text in lines:
-        if not text.lstrip().startswith("#"):
-            pm = presets_re.match(text)
-            if pm:
-                head, tail = pm.groups()
-                if "default" in head and "fallback" not in head:
-                    text = f"{head.rstrip()} 'fallback'){tail}"
-        rewritten.append(text)
-    lines = rewritten
-
-    # Ensure fallback_options has both -S autodetect and --splash.
-    fb_opts = active.get("fallback_options", "")
-    if "-S autodetect" not in fb_opts:
-        fb_opts = ("-S autodetect " + fb_opts).strip()
-    if "--splash" not in fb_opts:
-        fb_opts = (fb_opts + " --splash " + splash).strip()
-    if "fallback_options" in active:
-        lines = [
-            f"fallback_options={quoted(fb_opts)}"
-            if not line.lstrip().startswith("#") and line.strip().startswith("fallback_options=")
-            else line
-            for line in lines
-        ]
-    else:
-        lines.append(f"fallback_options={quoted(fb_opts)}")
-    active["fallback_options"] = fb_opts
-
-# Ensure every active *_options line names a splash.
-for key, value in list(active.items()):
-    if not key.endswith("_options") or "--splash" in value:
-        continue
-    updated = (value + " --splash " + splash).strip()
-    lines = [
-        f"{key}={quoted(updated)}"
-        if not line.lstrip().startswith("#") and line.strip().startswith(key + "=")
-        else line
-        for line in lines
-    ]
-    active[key] = updated
-
-text = "\n".join(lines)
-if original.endswith("\n") or text:
-    text += "\n"
-if arch in text:
-    raise SystemExit(f"02os-apply-boot-splash: {path} still names the Arch splash")
-
-if text != original:
-    mode = stat.S_IMODE(path.stat().st_mode)
-    fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", dir=str(path.parent))
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as handle:
-            handle.write(text)
-            handle.flush()
-            os.fsync(handle.fileno())
-        os.chmod(tmp_name, mode)
-        os.replace(tmp_name, path)
-    except BaseException:
-        try:
-            os.unlink(tmp_name)
-        except OSError:
-            pass
-        raise
-    print("CHANGED")
-PY
+  before_sum="$(sha256sum -- "${preset}" | awk '{print $1}')"
+  after_sum="$(sha256sum -- "${tmp}" | awk '{print $1}')"
+  if [[ "${before_sum}" != "${after_sum}" ]]; then
+    chmod --reference="${preset}" -- "${tmp}"
+    mv -f -- "${tmp}" "${preset}"
+    printf 'CHANGED\n'
+  else
+    rm -f -- "${tmp}"
+  fi
 }
 
 changed_presets=()
 for preset in "${presets[@]}"; do
   status="$(rewrite_preset "${preset}")"
   if [[ "${status}" == "CHANGED" ]]; then
-    changed_presets+=("$(basename "${preset}" .preset)")
+    changed_presets+=("$(basename -- "${preset}" .preset)")
   fi
 done
 

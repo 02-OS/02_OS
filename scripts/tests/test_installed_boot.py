@@ -600,6 +600,40 @@ class HardwareDefaultsTests(unittest.TestCase):
                 self.plugin._ensure_hardware_defaults(target)
                 target.add_additional_packages.assert_not_called()
 
+    def test_boot_splash_script_runs_without_python_or_diffutils(self):
+        script = Path(__file__).resolve().parents[2] / "profile/airootfs/usr/local/bin/02os-apply-boot-splash"
+        with tempfile.TemporaryDirectory(prefix="02os-minimal-path-") as tmp:
+            root = Path(tmp) / "target"
+            min_bin = Path(tmp) / "minbin"
+            min_bin.mkdir()
+            for tool in ("bash", "awk", "mktemp", "grep", "sha256sum", "chmod", "mv", "rm", "basename"):
+                resolved = shutil.which(tool)
+                self.assertIsNotNone(resolved, f"expected {tool} on host")
+                (min_bin / tool).symlink_to(resolved)
+
+            (root / "usr/share/02os").mkdir(parents=True)
+            (root / "usr/share/02os/boot-splash.bmp").write_bytes(b"BMtest")
+            preset_dir = root / "etc/mkinitcpio.d"
+            preset_dir.mkdir(parents=True)
+            preset = preset_dir / "linux.preset"
+            preset.write_text(
+                "ALL_kver=\"/boot/vmlinuz-linux\"\n"
+                "PRESETS=('default') # keep comment\n"
+                "default_uki=\"/boot/EFI/Linux/arch-linux.efi\"\n"
+                "default_options=\"--splash /usr/share/systemd/bootctl/splash-arch.bmp\"\n"
+                "#fallback_uki=\"/efi/EFI/Linux/arch-linux-fallback.efi\"\n"
+                "#fallback_options=\"-S autodetect\"\n",
+                encoding="utf-8",
+            )
+            env = {"PATH": str(min_bin)}
+            res = subprocess.run([str(script), str(root)], env=env, text=True, capture_output=True)
+            self.assertEqual(res.returncode, 0, res.stderr + res.stdout)
+            text = preset.read_text(encoding="utf-8")
+            self.assertNotIn("splash-arch.bmp", text)
+            self.assertIn("/usr/share/02os/boot-splash.bmp", text)
+            self.assertIn('fallback_uki="/boot/EFI/Linux/arch-linux-fallback.efi"', text)
+            self.assertIn("PRESETS=('default' 'fallback') # keep comment", text)
+
 
 if __name__ == "__main__":
     unittest.main()
