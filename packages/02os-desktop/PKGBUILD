@@ -38,12 +38,14 @@ package() {
         usr/share/libalpm/hooks/50-02os-boot-splash.hook \
         usr/share/libalpm/hooks/95-02os-boot-splash-new-kernel.hook \
         usr/share/gnome-background-properties/02os.xml \
+        usr/share/applications/02os-appearance.desktop \
         usr/share/icons/hicolor/scalable/apps/02os-logo.svg \
         usr/share/pixmaps/02os-logo.svg \
         usr/share/02os/boot-splash.bmp; do
         install -Dm644 "$overlay/$path" "$pkgdir/$path"
     done
-    for path in usr/local/bin/02os-apply-boot-splash usr/local/bin/02os-check-installed-session; do
+    for path in usr/local/bin/02os-apply-boot-splash usr/local/bin/02os-configure-boot-loader \
+        usr/local/bin/02os-appearance usr/local/bin/02os-check-installed-session; do
         install -Dm755 "$overlay/$path" "$pkgdir/$path"
     done
     for path in usr/share/icons/02-OS usr/share/backgrounds/02os \

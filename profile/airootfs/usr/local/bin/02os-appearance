@@ -1,0 +1,1039 @@
+#!/usr/bin/env python3
+"""02 Appearance — native theme (01, 02, 03) and desktop behavior manager."""
+
+import argparse
+import configparser
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+
+
+APP_ID = "xyz.o2os.Appearance"
+VALID_THEMES = ("01", "02", "03")
+BUTTON_LAYOUT_RIGHT = "appmenu:minimize,maximize,close"
+BUTTON_LAYOUT_LEFT = "close,minimize,maximize:"
+
+THEME_META = {
+    "01": {
+        "title": "01",
+        "subtitle": "Fixed bottom dock · 48 px · Sharp corners",
+        "dock_pos": "BOTTOM",
+        "dock_autohide": False,
+        "dock_extend": False,
+        "corner_px": 2,
+    },
+    "02": {
+        "title": "02",
+        "subtitle": "Floating auto-hide dock · 56 px · Round corners",
+        "dock_pos": "BOTTOM",
+        "dock_autohide": True,
+        "dock_extend": False,
+        "corner_px": 10,
+    },
+    "03": {
+        "title": "03",
+        "subtitle": "Full-height left dock · 40 px · Balanced corners",
+        "dock_pos": "LEFT",
+        "dock_autohide": False,
+        "dock_extend": True,
+        "corner_px": 5,
+    },
+}
+
+DEFAULT_DATA_DIR = Path("/usr/share/02os/appearance")
+SYSTEM_MARKER = Path("/etc/02os/appearance")
+
+SCHEMA_DOCK = "org.gnome.shell.extensions.dash-to-dock"
+SCHEMA_POP = "org.gnome.shell.extensions.pop-shell"
+SCHEMA_WM_PREFS = "org.gnome.desktop.wm.preferences"
+SCHEMA_INTERFACE = "org.gnome.desktop.interface"
+SCHEMA_MUTTER = "org.gnome.mutter"
+SCHEMA_SHELL = "org.gnome.shell"
+SCHEMA_POWER = "org.gnome.settings-daemon.plugins.power"
+SCHEMA_SESSION = "org.gnome.desktop.session"
+
+EXT_FLOURISH = "flourish@orsso.github.io"
+EXT_COMPIZ = "compiz-windows-effect@hermes83.github.com"
+EXT_SHELL_THEME = "02-shell-theme@02os"
+
+DOCK_POSITIONS = ["BOTTOM", "LEFT", "RIGHT"]
+DOCK_POSITION_LABELS = ["Bottom", "Left", "Right"]
+INDICATOR_STYLES = ["DOTS", "DASHES", "SOLID", "DEFAULT"]
+INDICATOR_LABELS = ["Dots", "Dashes", "Solid", "Default"]
+
+
+def resolve_data_dir(explicit=None):
+    if explicit:
+        return Path(explicit)
+    env_dir = os.environ.get("OS02_APPEARANCE_DIR")
+    if env_dir:
+        return Path(env_dir)
+    if DEFAULT_DATA_DIR.is_dir():
+        return DEFAULT_DATA_DIR
+    repo_root = Path(__file__).resolve().parents[1]
+    if all((repo_root / t / "dconf").is_file() for t in VALID_THEMES):
+        return repo_root
+    return DEFAULT_DATA_DIR
+
+
+def resolve_config_dir(explicit=None):
+    if explicit:
+        return Path(explicit)
+    xdg = os.environ.get("XDG_CONFIG_HOME")
+    if xdg:
+        return Path(xdg)
+    return Path.home() / ".config"
+
+
+def atomic_write_bytes(path, data):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", dir=str(path.parent))
+    try:
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(data)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.chmod(tmp_name, 0o644)
+        os.replace(tmp_name, path)
+    except BaseException:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
+
+
+def parse_dconf_keyfile(path):
+    """Parse a dconf keyfile into [(schema_id, key, gvariant_str), ...]."""
+    cfg = configparser.ConfigParser(interpolation=None)
+    cfg.read(path, encoding="utf-8")
+    entries = []
+    for section in cfg.sections():
+        schema = section.replace("/", ".")
+        for key, value in cfg[section].items():
+            entries.append((schema, key, value.strip()))
+    return entries
+
+
+def read_active_theme(config_dir=None, system_marker=SYSTEM_MARKER):
+    cfg = resolve_config_dir(config_dir)
+    user_marker = cfg / "02os" / "appearance"
+    for candidate in (user_marker, Path(system_marker)):
+        try:
+            value = candidate.read_text(encoding="utf-8").strip()
+            if value in VALID_THEMES:
+                return value
+        except OSError:
+            continue
+    return "02"
+
+
+def button_side_from_layout(layout):
+    cleaned = (layout or "").strip().strip("'\"")
+    if ":" in cleaned:
+        left, right = cleaned.split(":", 1)
+        if any(tok in left for tok in ("close", "minimize", "maximize")) and not any(
+            tok in right for tok in ("close", "minimize", "maximize")
+        ):
+            return "left"
+    return "right"
+
+
+def layout_for_side(side):
+    if side == "left":
+        return BUTTON_LAYOUT_LEFT
+    if side == "right":
+        return BUTTON_LAYOUT_RIGHT
+    raise ValueError(f"Unsupported button side: {side!r}")
+
+
+def _run_gsettings(*args):
+    if not shutil.which("gsettings"):
+        return None
+    result = subprocess.run(
+        ["gsettings", *args],
+        text=True,
+        capture_output=True,
+        timeout=5,
+        check=False,
+    )
+    if result.returncode != 0:
+        return None
+    return result.stdout.strip()
+
+
+def gsettings_set_raw(schema, key, gvariant_literal):
+    return _run_gsettings("set", schema, key, gvariant_literal) is not None
+
+
+def gsettings_get_raw(schema, key, default=""):
+    value = _run_gsettings("get", schema, key)
+    return default if value is None else value
+
+
+def apply_theme_files(theme, data_dir=None, config_dir=None):
+    """Install the selected theme's GTK 3/4 and GNOME Shell CSS into ~/.config."""
+    if theme not in VALID_THEMES:
+        raise ValueError(f"Theme must be one of {', '.join(VALID_THEMES)} (got {theme!r})")
+    src_root = resolve_data_dir(data_dir)
+    preset_dir = src_root / theme
+    if not preset_dir.is_dir():
+        raise FileNotFoundError(f"Theme preset directory not found: {preset_dir}")
+
+    controls_candidates = (
+        preset_dir / "gtk-window-controls.css",
+        src_root / "gtk-window-controls.css",
+        src_root / "base" / "gtk-window-controls.css",
+    )
+    controls_src = next((p for p in controls_candidates if p.is_file()), None)
+    gtk_src = preset_dir / "gtk.css"
+    shell_src = preset_dir / "shell.css"
+    if not gtk_src.is_file() or not shell_src.is_file():
+        raise FileNotFoundError(f"Incomplete theme preset {theme} in {preset_dir}")
+
+    cfg = resolve_config_dir(config_dir)
+    gtk_bytes = gtk_src.read_bytes()
+    shell_bytes = shell_src.read_bytes()
+    controls_bytes = controls_src.read_bytes() if controls_src else None
+
+    for subdir in ("gtk-3.0", "gtk-4.0"):
+        atomic_write_bytes(cfg / subdir / "gtk.css", gtk_bytes)
+        if controls_bytes is not None:
+            atomic_write_bytes(cfg / subdir / "gtk-window-controls.css", controls_bytes)
+    atomic_write_bytes(cfg / "gnome-shell" / "gnome-shell.css", shell_bytes)
+    atomic_write_bytes(cfg / "02os" / "appearance", f"{theme}\n".encode("utf-8"))
+    return preset_dir
+
+
+def apply_theme(theme, data_dir=None, config_dir=None, button_side="right", apply_dconf=True):
+    """Apply preset 01, 02, or 03 cleanly (CSS + marker + live gsettings)."""
+    preset_dir = apply_theme_files(theme, data_dir=data_dir, config_dir=config_dir)
+    applied_keys = []
+    if apply_dconf:
+        dconf_file = preset_dir / "dconf"
+        if not dconf_file.is_file():
+            raise FileNotFoundError(f"Missing preset dconf file: {dconf_file}")
+        entries = parse_dconf_keyfile(dconf_file)
+        has_dock_fixed = any(s == SCHEMA_DOCK and k == "dock-fixed" for s, k, _ in entries)
+        autohide_val = next((v for s, k, v in entries if s == SCHEMA_DOCK and k == "autohide"), None)
+        if not has_dock_fixed and autohide_val in ("true", "false"):
+            entries.append((SCHEMA_DOCK, "dock-fixed", "false" if autohide_val == "true" else "true"))
+
+        for schema, key, value in entries:
+            if schema == SCHEMA_WM_PREFS and key == "button-layout":
+                if button_side == "keep":
+                    continue
+                if button_side in ("right", "left"):
+                    value = f"'{layout_for_side(button_side)}'"
+            if gsettings_set_raw(schema, key, value):
+                applied_keys.append(f"{schema}.{key}")
+
+        if shutil.which("gnome-extensions"):
+            subprocess.run(
+                ["gnome-extensions", "enable", EXT_SHELL_THEME],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=5,
+                check=False,
+            )
+    return {"theme": theme, "applied_keys": applied_keys}
+
+
+def set_keep_awake(enabled):
+    mode = "'nothing'" if enabled else "'suspend'"
+    idle = "0" if enabled else "300"
+    dim = "false" if enabled else "true"
+    gsettings_set_raw(SCHEMA_POWER, "sleep-inactive-ac-type", mode)
+    gsettings_set_raw(SCHEMA_POWER, "sleep-inactive-battery-type", mode)
+    gsettings_set_raw(SCHEMA_SESSION, "idle-delay", idle)
+    gsettings_set_raw(SCHEMA_POWER, "idle-dim", dim)
+
+
+def collect_status(config_dir=None):
+    layout = gsettings_get_raw(SCHEMA_WM_PREFS, "button-layout", f"'{BUTTON_LAYOUT_RIGHT}'")
+    ac = gsettings_get_raw(SCHEMA_POWER, "sleep-inactive-ac-type", "'suspend'").strip("'")
+    bat = gsettings_get_raw(SCHEMA_POWER, "sleep-inactive-battery-type", "'suspend'").strip("'")
+    idle = gsettings_get_raw(SCHEMA_SESSION, "idle-delay", "uint32 300")
+    return {
+        "theme": read_active_theme(config_dir=config_dir),
+        "button_side": button_side_from_layout(layout),
+        "button_layout": layout.strip("'"),
+        "dock_position": gsettings_get_raw(SCHEMA_DOCK, "dock-position", "'BOTTOM'").strip("'"),
+        "dock_autohide": gsettings_get_raw(SCHEMA_DOCK, "autohide", "false") == "true",
+        "dock_fixed": gsettings_get_raw(SCHEMA_DOCK, "dock-fixed", "true") == "true",
+        "dock_icon_size": gsettings_get_raw(SCHEMA_DOCK, "dash-max-icon-size", "48"),
+        "color_scheme": gsettings_get_raw(SCHEMA_INTERFACE, "color-scheme", "'prefer-dark'").strip("'"),
+        "keep_awake_ac": ac == "nothing",
+        "keep_awake_battery": bat == "nothing",
+        "idle_delay": idle,
+    }
+
+
+APP_CSS = """
+.preset-card {
+  padding: 12px;
+  border-radius: 14px;
+  border: 2px solid alpha(@borders, 0.7);
+  background: alpha(@card_bg_color, 0.9);
+  transition: border-color 140ms ease, background-color 140ms ease;
+}
+.preset-card:hover {
+  border-color: alpha(#38bdf8, 0.65);
+}
+.preset-card.selected {
+  border-color: #0ea5e9;
+  background: alpha(#0ea5e9, 0.12);
+}
+.preset-screen {
+  min-width: 142px;
+  min-height: 86px;
+  border-radius: 8px;
+  background: linear-gradient(155deg, #161b26, #0d1118);
+  border: 1px solid alpha(#ffffff, 0.12);
+  padding: 0;
+}
+.preset-topbar {
+  min-height: 9px;
+  background: alpha(#000000, 0.55);
+  border-bottom: 1px solid alpha(#ffffff, 0.08);
+  border-top-left-radius: 7px;
+  border-top-right-radius: 7px;
+}
+.preset-win {
+  background: #232a36;
+  border: 1px solid alpha(#38bdf8, 0.35);
+  margin: 7px 14px 5px 14px;
+}
+.preset-win-01 { border-radius: 2px; }
+.preset-win-02 { border-radius: 8px; }
+.preset-win-03 { border-radius: 5px; margin: 7px 10px 7px 6px; }
+.preset-wintitle {
+  min-height: 11px;
+  padding: 2px 4px;
+  background: alpha(#ffffff, 0.06);
+}
+.preset-dot {
+  min-width: 5px;
+  min-height: 5px;
+  border-radius: 999px;
+  background: alpha(#e2e8f0, 0.55);
+  margin: 0 1px;
+}
+.preset-dot-close {
+  background: #38bdf8;
+}
+.preset-dock-bottom {
+  min-height: 10px;
+  min-width: 82px;
+  border-radius: 4px;
+  background: alpha(#ffffff, 0.22);
+  margin-bottom: 2px;
+}
+.preset-dock-float {
+  min-height: 11px;
+  min-width: 70px;
+  border-radius: 999px;
+  background: alpha(#38bdf8, 0.35);
+  border: 1px solid alpha(#38bdf8, 0.55);
+  margin-bottom: 4px;
+}
+.preset-dock-left {
+  min-width: 11px;
+  background: alpha(#ffffff, 0.22);
+  border-bottom-left-radius: 7px;
+}
+.preset-badge {
+  font-size: 11px;
+  font-weight: 700;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: alpha(#0ea5e9, 0.22);
+  color: #38bdf8;
+}
+.preset-code {
+  font-size: 18px;
+  font-weight: 800;
+}
+.preset-sub {
+  font-size: 11px;
+  opacity: 0.72;
+}
+"""
+
+
+def launch_gui(data_dir=None, config_dir=None):
+    import gi
+
+    gi.require_version("Gtk", "4.0")
+    gi.require_version("Adw", "1")
+    from gi.repository import Adw, Gdk, Gio, GLib, Gtk
+
+    schema_source = Gio.SettingsSchemaSource.get_default()
+
+    def open_schema(schema_id):
+        if schema_source is None:
+            return None
+        schema = schema_source.lookup(schema_id, True)
+        if schema is None:
+            return None
+        return Gio.Settings.new_full(schema, None, None)
+
+    class AppearanceWindow(Adw.ApplicationWindow):
+        def __init__(self, app):
+            super().__init__(application=app, title="02 Appearance")
+            self.set_default_size(680, 760)
+            self.set_size_request(420, 520)
+
+            self._data_dir = resolve_data_dir(data_dir)
+            self._config_dir = resolve_config_dir(config_dir)
+            self._syncing = False
+            self._active_theme = read_active_theme(config_dir=self._config_dir)
+
+            self._s_wm = open_schema(SCHEMA_WM_PREFS)
+            self._s_iface = open_schema(SCHEMA_INTERFACE)
+            self._s_mutter = open_schema(SCHEMA_MUTTER)
+            self._s_shell = open_schema(SCHEMA_SHELL)
+            self._s_dock = open_schema(SCHEMA_DOCK)
+            self._s_pop = open_schema(SCHEMA_POP)
+            self._s_power = open_schema(SCHEMA_POWER)
+            self._s_session = open_schema(SCHEMA_SESSION)
+
+            self._toast_overlay = Adw.ToastOverlay()
+            self.set_content(self._toast_overlay)
+
+            toolbar_view = Adw.ToolbarView()
+            self._toast_overlay.set_child(toolbar_view)
+
+            header = Adw.HeaderBar()
+            reset_btn = Gtk.Button(label="Reset")
+            reset_btn.set_tooltip_text("Restore active theme defaults (with right-side window buttons)")
+            reset_btn.connect("clicked", self._on_reset_clicked)
+            header.pack_end(reset_btn)
+            toolbar_view.add_top_bar(header)
+
+            page = Adw.PreferencesPage()
+            toolbar_view.set_content(page)
+
+            # 1. Theme Presets (01, 02, 03)
+            themes_group = Adw.PreferencesGroup(
+                title="Theme",
+                description="Choose layout preset 01, 02, or 03. Applies immediately across dock, panel, and chrome.",
+            )
+            self._cards = {}
+            self._badges = {}
+            self._card_titlebars = {}
+
+            cards_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
+            cards_box.set_homogeneous(True)
+            cards_box.set_margin_top(4)
+            cards_box.set_margin_bottom(4)
+            for code in VALID_THEMES:
+                btn = self._build_theme_card(code)
+                self._cards[code] = btn
+                cards_box.append(btn)
+            themes_group.add(cards_box)
+            page.add(themes_group)
+
+            # 2. Window Controls & Style
+            chrome_group = Adw.PreferencesGroup(
+                title="Window Controls & Style",
+                description="Button placement updates live and stays as chosen when switching themes.",
+            )
+            self._btn_side_row = Adw.ComboRow(
+                title="Window Buttons Position",
+                subtitle="Place minimize, maximize, and close buttons on the right or left",
+                model=Gtk.StringList.new(["Right", "Left"]),
+            )
+            self._btn_side_row.connect("notify::selected", self._on_button_side_changed)
+            chrome_group.add(self._btn_side_row)
+
+            self._color_row = Adw.ComboRow(
+                title="Color Style",
+                subtitle="System interface palette",
+                model=Gtk.StringList.new(["Dark", "Light"]),
+            )
+            self._color_row.connect("notify::selected", self._on_color_changed)
+            chrome_group.add(self._color_row)
+
+            self._weekday_row = Adw.SwitchRow(
+                title="Show Weekday in Top Bar",
+                subtitle="Display the day name beside the clock",
+            )
+            self._weekday_row.connect("notify::active", self._on_weekday_toggled)
+            chrome_group.add(self._weekday_row)
+
+            self._edge_tile_row = Adw.SwitchRow(
+                title="Edge Window Snapping",
+                subtitle="Snap windows to half-screen when dragged to display edges",
+            )
+            self._edge_tile_row.connect("notify::active", self._on_edge_tile_toggled)
+            chrome_group.add(self._edge_tile_row)
+
+            self._workspaces_row = Adw.SpinRow.new_with_range(1, 9, 1)
+            self._workspaces_row.set_title("Fixed Workspaces")
+            self._workspaces_row.set_subtitle("Number of static desktop workspaces")
+            self._workspaces_row.connect("notify::value", self._on_workspaces_changed)
+            chrome_group.add(self._workspaces_row)
+            page.add(chrome_group)
+
+            # 3. Dock & Panel
+            dock_group = Adw.PreferencesGroup(
+                title="Dock & Panel",
+                description="Fine-tune dock placement, visibility, sizing, and glass opacity.",
+            )
+            self._dock_pos_row = Adw.ComboRow(
+                title="Dock Position",
+                model=Gtk.StringList.new(DOCK_POSITION_LABELS),
+            )
+            self._dock_pos_row.connect("notify::selected", self._on_dock_pos_changed)
+            dock_group.add(self._dock_pos_row)
+
+            self._dock_autohide_row = Adw.SwitchRow(
+                title="Auto-Hide Dock",
+                subtitle="Reveal the dock when moving the pointer to the screen edge",
+            )
+            self._dock_autohide_row.connect("notify::active", self._on_dock_autohide_toggled)
+            dock_group.add(self._dock_autohide_row)
+
+            self._dock_extend_row = Adw.SwitchRow(
+                title="Panel Mode (Full Edge)",
+                subtitle="Extend the dock across the full screen edge",
+            )
+            self._dock_extend_row.connect("notify::active", self._on_dock_extend_toggled)
+            dock_group.add(self._dock_extend_row)
+
+            self._dock_center_row = Adw.SwitchRow(
+                title="Center Dock Icons",
+            )
+            self._dock_center_row.connect("notify::active", self._on_dock_center_toggled)
+            dock_group.add(self._dock_center_row)
+
+            self._dock_size_row = Adw.SpinRow.new_with_range(32, 64, 2)
+            self._dock_size_row.set_title("Icon Size (px)")
+            self._dock_size_row.connect("notify::value", self._on_dock_size_changed)
+            dock_group.add(self._dock_size_row)
+
+            self._dock_opacity_row = Adw.ActionRow(
+                title="Dock Opacity",
+                subtitle="Adjust glass background translucency",
+            )
+            self._dock_opacity_scale = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, 15, 100, 5)
+            self._dock_opacity_scale.set_size_request(160, -1)
+            self._dock_opacity_scale.set_valign(Gtk.Align.CENTER)
+            self._dock_opacity_scale.set_draw_value(True)
+            self._dock_opacity_scale.set_value_pos(Gtk.PositionType.LEFT)
+            self._dock_opacity_scale.connect("value-changed", self._on_dock_opacity_changed)
+            self._dock_opacity_row.add_suffix(self._dock_opacity_scale)
+            dock_group.add(self._dock_opacity_row)
+
+            self._dock_indicator_row = Adw.ComboRow(
+                title="Running App Indicators",
+                model=Gtk.StringList.new(INDICATOR_LABELS),
+            )
+            self._dock_indicator_row.connect("notify::selected", self._on_dock_indicator_changed)
+            dock_group.add(self._dock_indicator_row)
+
+            self._dock_apps_row = Adw.SwitchRow(title="Show App Grid Button")
+            self._dock_apps_row.connect("notify::active", lambda r, _: self._set_dock_bool("show-show-apps-button", r.get_active()))
+            dock_group.add(self._dock_apps_row)
+
+            self._dock_trash_row = Adw.SwitchRow(title="Show Trash Icon")
+            self._dock_trash_row.connect("notify::active", lambda r, _: self._set_dock_bool("show-trash", r.get_active()))
+            dock_group.add(self._dock_trash_row)
+
+            self._dock_mounts_row = Adw.SwitchRow(title="Show Mounted Drives")
+            self._dock_mounts_row.connect("notify::active", lambda r, _: self._set_dock_bool("show-mounts", r.get_active()))
+            dock_group.add(self._dock_mounts_row)
+            page.add(dock_group)
+
+            # 4. Motion & Tiling
+            motion_group = Adw.PreferencesGroup(
+                title="Motion & Tiling",
+                description="Control desktop animations, extensions, and Pop Shell tiling.",
+            )
+            self._anim_row = Adw.SwitchRow(title="Interface Animations")
+            self._anim_row.connect("notify::active", self._on_anim_toggled)
+            motion_group.add(self._anim_row)
+
+            self._tile_row = Adw.SwitchRow(
+                title="Auto-Tile by Default",
+                subtitle="Automatically arrange windows using Pop Shell (Super+Y to toggle)",
+            )
+            self._tile_row.connect("notify::active", self._on_tile_toggled)
+            motion_group.add(self._tile_row)
+
+            self._gap_row = Adw.SpinRow.new_with_range(0, 24, 1)
+            self._gap_row.set_title("Tiling Gap (px)")
+            self._gap_row.connect("notify::value", self._on_gap_changed)
+            motion_group.add(self._gap_row)
+
+            self._flourish_row = Adw.SwitchRow(
+                title="Dock Hover & Launch Motion",
+                subtitle="Magnify and bounce icons on hover and launch",
+            )
+            self._flourish_row.connect("notify::active", lambda r, _: self._toggle_extension(EXT_FLOURISH, r.get_active()))
+            motion_group.add(self._flourish_row)
+
+            self._compiz_row = Adw.SwitchRow(
+                title="Wobbly Window Effect",
+                subtitle="Elastic drag animation when moving windows",
+            )
+            self._compiz_row.connect("notify::active", lambda r, _: self._toggle_extension(EXT_COMPIZ, r.get_active()))
+            motion_group.add(self._compiz_row)
+            page.add(motion_group)
+
+            # 5. Power & Keep Awake ("Don't Sleep")
+            power_group = Adw.PreferencesGroup(
+                title="Power & Keep Awake",
+                description="Quick toggles to prevent automatic suspend or screen blanking.",
+            )
+            self._awake_ac_row = Adw.SwitchRow(
+                title="Don't Sleep When Plugged In",
+                subtitle="Disable automatic suspend on AC power",
+            )
+            self._awake_ac_row.connect("notify::active", lambda r, _: self._set_power_sleep("sleep-inactive-ac-type", r.get_active()))
+            power_group.add(self._awake_ac_row)
+
+            self._awake_bat_row = Adw.SwitchRow(
+                title="Don't Sleep On Battery",
+                subtitle="Disable automatic suspend on battery power",
+            )
+            self._awake_bat_row.connect("notify::active", lambda r, _: self._set_power_sleep("sleep-inactive-battery-type", r.get_active()))
+            power_group.add(self._awake_bat_row)
+
+            self._no_blank_row = Adw.SwitchRow(
+                title="Keep Screen On (Never Blank)",
+                subtitle="Set automatic screen blank timeout to Never",
+            )
+            self._no_blank_row.connect("notify::active", self._on_no_blank_toggled)
+            power_group.add(self._no_blank_row)
+
+            self._dim_row = Adw.SwitchRow(
+                title="Dim Screen When Inactive",
+                subtitle="Lower display brightness while idle",
+            )
+            self._dim_row.connect("notify::active", self._on_dim_toggled)
+            power_group.add(self._dim_row)
+
+            note_row = Adw.ActionRow(
+                title="Note",
+                subtitle="Corner radius updates apply immediately to GNOME Shell and newly opened apps.",
+            )
+            note_row.set_activatable(False)
+            note_row.set_sensitive(False)
+            power_group.add(note_row)
+            page.add(power_group)
+
+            self._sync_from_system()
+
+        def _build_theme_card(self, code):
+            meta = THEME_META[code]
+            btn = Gtk.Button()
+            btn.add_css_class("flat")
+            btn.add_css_class("preset-card")
+            btn.connect("clicked", lambda _b, c=code: self._on_select_theme(c))
+
+            col = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+            btn.set_child(col)
+
+            # Miniature desktop layout wireframe
+            screen = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
+            screen.add_css_class("preset-screen")
+            topbar = Gtk.Box()
+            topbar.add_css_class("preset-topbar")
+            screen.append(topbar)
+
+            body = Gtk.Box(
+                orientation=Gtk.Orientation.HORIZONTAL if meta["dock_pos"] == "LEFT" else Gtk.Orientation.VERTICAL,
+                spacing=0,
+            )
+            body.set_vexpand(True)
+            screen.append(body)
+
+            if meta["dock_pos"] == "LEFT":
+                ldock = Gtk.Box()
+                ldock.add_css_class("preset-dock-left")
+                body.append(ldock)
+
+            win = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+            win.add_css_class("preset-win")
+            win.add_css_class(f"preset-win-{code}")
+            win.set_vexpand(True)
+            win.set_hexpand(True)
+
+            tbar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=2)
+            tbar.add_css_class("preset-wintitle")
+            self._card_titlebars[code] = tbar
+            win.append(tbar)
+            body.append(win)
+
+            if meta["dock_pos"] == "BOTTOM":
+                bdock = Gtk.Box()
+                bdock.set_halign(Gtk.Align.CENTER)
+                bdock.add_css_class("preset-dock-float" if meta["dock_autohide"] else "preset-dock-bottom")
+                body.append(bdock)
+
+            col.append(screen)
+
+            head = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+            title = Gtk.Label(label=meta["title"], xalign=0)
+            title.add_css_class("preset-code")
+            title.set_hexpand(True)
+            badge = Gtk.Label(label="Active")
+            badge.add_css_class("preset-badge")
+            badge.set_visible(False)
+            self._badges[code] = badge
+            head.append(title)
+            head.append(badge)
+            col.append(head)
+
+            sub = Gtk.Label(label=meta["subtitle"], xalign=0, wrap=True)
+            sub.add_css_class("preset-sub")
+            col.append(sub)
+            return btn
+
+        def _update_card_dots(self, side):
+            for tbar in self._card_titlebars.values():
+                child = tbar.get_first_child()
+                while child is not None:
+                    nxt = child.get_next_sibling()
+                    tbar.remove(child)
+                    child = nxt
+                tbar.set_halign(Gtk.Align.START if side == "left" else Gtk.Align.END)
+                order = ("close", "min", "max") if side == "left" else ("min", "max", "close")
+                for kind in order:
+                    dot = Gtk.Box()
+                    dot.add_css_class("preset-dot")
+                    if kind == "close":
+                        dot.add_css_class("preset-dot-close")
+                    dot.set_valign(Gtk.Align.CENTER)
+                    tbar.append(dot)
+
+        def _toast(self, message):
+            self._toast_overlay.add_toast(Adw.Toast.new(message))
+
+        def _sync_card_selection(self):
+            for code, btn in self._cards.items():
+                is_sel = code == self._active_theme
+                if is_sel:
+                    btn.add_css_class("selected")
+                else:
+                    btn.remove_css_class("selected")
+                self._badges[code].set_visible(is_sel)
+
+        def _sync_from_system(self):
+            self._syncing = True
+            try:
+                self._sync_card_selection()
+
+                # Window controls & style
+                if self._s_wm:
+                    side = button_side_from_layout(self._s_wm.get_string("button-layout"))
+                    self._btn_side_row.set_selected(1 if side == "left" else 0)
+                    self._update_card_dots(side)
+                    self._workspaces_row.set_value(self._s_wm.get_int("num-workspaces"))
+                else:
+                    self._update_card_dots("right")
+                    self._btn_side_row.set_sensitive(False)
+                    self._workspaces_row.set_sensitive(False)
+
+                if self._s_iface:
+                    scheme = self._s_iface.get_string("color-scheme")
+                    self._color_row.set_selected(1 if scheme == "prefer-light" else 0)
+                    self._weekday_row.set_active(self._s_iface.get_boolean("clock-show-weekday"))
+                    self._anim_row.set_active(self._s_iface.get_boolean("enable-animations"))
+                else:
+                    self._color_row.set_sensitive(False)
+                    self._weekday_row.set_sensitive(False)
+                    self._anim_row.set_sensitive(False)
+
+                if self._s_mutter:
+                    self._edge_tile_row.set_active(self._s_mutter.get_boolean("edge-tiling"))
+                else:
+                    self._edge_tile_row.set_sensitive(False)
+
+                # Dock
+                dock_ok = self._s_dock is not None
+                for w in (
+                    self._dock_pos_row, self._dock_autohide_row, self._dock_extend_row,
+                    self._dock_center_row, self._dock_size_row, self._dock_opacity_row,
+                    self._dock_indicator_row, self._dock_apps_row, self._dock_trash_row,
+                    self._dock_mounts_row,
+                ):
+                    w.set_sensitive(dock_ok)
+                if self._s_dock:
+                    pos = self._s_dock.get_string("dock-position")
+                    self._dock_pos_row.set_selected(DOCK_POSITIONS.index(pos) if pos in DOCK_POSITIONS else 0)
+                    is_auto = self._s_dock.get_boolean("autohide") or not self._s_dock.get_boolean("dock-fixed")
+                    self._dock_autohide_row.set_active(is_auto)
+                    self._dock_extend_row.set_active(self._s_dock.get_boolean("extend-height"))
+                    self._dock_center_row.set_active(self._s_dock.get_boolean("always-center-icons"))
+                    self._dock_size_row.set_value(self._s_dock.get_int("dash-max-icon-size"))
+                    self._dock_opacity_scale.set_value(round(self._s_dock.get_double("max-alpha") * 100))
+                    ind = self._s_dock.get_string("running-indicator-style")
+                    self._dock_indicator_row.set_selected(INDICATOR_STYLES.index(ind) if ind in INDICATOR_STYLES else 0)
+                    self._dock_apps_row.set_active(self._s_dock.get_boolean("show-show-apps-button"))
+                    self._dock_trash_row.set_active(self._s_dock.get_boolean("show-trash"))
+                    self._dock_mounts_row.set_active(self._s_dock.get_boolean("show-mounts"))
+
+                # Tiling & extensions
+                if self._s_pop:
+                    self._tile_row.set_active(self._s_pop.get_boolean("tile-by-default"))
+                    self._gap_row.set_value(self._s_pop.get_uint("gap-inner"))
+                else:
+                    self._tile_row.set_sensitive(False)
+                    self._gap_row.set_sensitive(False)
+
+                if self._s_shell:
+                    enabled = set(self._s_shell.get_strv("enabled-extensions"))
+                    self._flourish_row.set_active(EXT_FLOURISH in enabled)
+                    self._compiz_row.set_active(EXT_COMPIZ in enabled)
+                else:
+                    self._flourish_row.set_sensitive(False)
+                    self._compiz_row.set_sensitive(False)
+
+                # Power & Keep Awake
+                if self._s_power:
+                    self._awake_ac_row.set_active(self._s_power.get_string("sleep-inactive-ac-type") == "nothing")
+                    self._awake_bat_row.set_active(self._s_power.get_string("sleep-inactive-battery-type") == "nothing")
+                    self._dim_row.set_active(self._s_power.get_boolean("idle-dim"))
+                else:
+                    self._awake_ac_row.set_sensitive(False)
+                    self._awake_bat_row.set_sensitive(False)
+                    self._dim_row.set_sensitive(False)
+
+                if self._s_session:
+                    self._no_blank_row.set_active(self._s_session.get_uint("idle-delay") == 0)
+                else:
+                    self._no_blank_row.set_sensitive(False)
+            finally:
+                self._syncing = False
+
+        def _on_select_theme(self, code):
+            try:
+                apply_theme(
+                    code,
+                    data_dir=self._data_dir,
+                    config_dir=self._config_dir,
+                    button_side="keep",
+                    apply_dconf=True,
+                )
+                self._active_theme = code
+                self._sync_from_system()
+                self._toast(f"Applied theme {code}")
+            except Exception as error:
+                self._toast(f"Failed to apply theme {code}: {error}")
+
+        def _on_reset_clicked(self, _btn):
+            try:
+                apply_theme(
+                    self._active_theme,
+                    data_dir=self._data_dir,
+                    config_dir=self._config_dir,
+                    button_side="right",
+                    apply_dconf=True,
+                )
+                self._sync_from_system()
+                self._toast(f"Reset theme {self._active_theme} defaults (buttons on right)")
+            except Exception as error:
+                self._toast(f"Reset failed: {error}")
+
+        def _on_button_side_changed(self, row, _pspec):
+            if self._syncing or not self._s_wm:
+                return
+            side = "left" if row.get_selected() == 1 else "right"
+            self._s_wm.set_string("button-layout", layout_for_side(side))
+            self._update_card_dots(side)
+
+        def _on_color_changed(self, row, _pspec):
+            if self._syncing or not self._s_iface:
+                return
+            if row.get_selected() == 1:
+                self._s_iface.set_string("color-scheme", "prefer-light")
+                self._s_iface.set_string("gtk-theme", "adw-gtk3")
+            else:
+                self._s_iface.set_string("color-scheme", "prefer-dark")
+                self._s_iface.set_string("gtk-theme", "adw-gtk3-dark")
+
+        def _on_weekday_toggled(self, row, _pspec):
+            if not self._syncing and self._s_iface:
+                self._s_iface.set_boolean("clock-show-weekday", row.get_active())
+
+        def _on_edge_tile_toggled(self, row, _pspec):
+            if not self._syncing and self._s_mutter:
+                self._s_mutter.set_boolean("edge-tiling", row.get_active())
+
+        def _on_workspaces_changed(self, row, _pspec):
+            if not self._syncing and self._s_wm:
+                self._s_wm.set_int("num-workspaces", int(row.get_value()))
+
+        def _on_dock_pos_changed(self, row, _pspec):
+            if not self._syncing and self._s_dock:
+                idx = row.get_selected()
+                if 0 <= idx < len(DOCK_POSITIONS):
+                    self._s_dock.set_string("dock-position", DOCK_POSITIONS[idx])
+
+        def _on_dock_autohide_toggled(self, row, _pspec):
+            if not self._syncing and self._s_dock:
+                auto = row.get_active()
+                self._s_dock.set_boolean("dock-fixed", not auto)
+                self._s_dock.set_boolean("autohide", auto)
+
+        def _on_dock_extend_toggled(self, row, _pspec):
+            if not self._syncing and self._s_dock:
+                self._s_dock.set_boolean("extend-height", row.get_active())
+
+        def _on_dock_center_toggled(self, row, _pspec):
+            if not self._syncing and self._s_dock:
+                self._s_dock.set_boolean("always-center-icons", row.get_active())
+
+        def _on_dock_size_changed(self, row, _pspec):
+            if not self._syncing and self._s_dock:
+                self._s_dock.set_int("dash-max-icon-size", int(row.get_value()))
+
+        def _on_dock_opacity_changed(self, scale):
+            if not self._syncing and self._s_dock:
+                max_a = max(0.15, min(1.0, scale.get_value() / 100.0))
+                min_a = max(0.10, round(max_a * 0.45, 2))
+                self._s_dock.set_boolean("customize-alphas", True)
+                self._s_dock.set_double("max-alpha", round(max_a, 2))
+                self._s_dock.set_double("min-alpha", min_a)
+
+        def _on_dock_indicator_changed(self, row, _pspec):
+            if not self._syncing and self._s_dock:
+                idx = row.get_selected()
+                if 0 <= idx < len(INDICATOR_STYLES):
+                    self._s_dock.set_string("running-indicator-style", INDICATOR_STYLES[idx])
+
+        def _set_dock_bool(self, key, value):
+            if not self._syncing and self._s_dock:
+                self._s_dock.set_boolean(key, value)
+
+        def _on_anim_toggled(self, row, _pspec):
+            if not self._syncing and self._s_iface:
+                self._s_iface.set_boolean("enable-animations", row.get_active())
+
+        def _on_tile_toggled(self, row, _pspec):
+            if not self._syncing and self._s_pop:
+                self._s_pop.set_boolean("tile-by-default", row.get_active())
+
+        def _on_gap_changed(self, row, _pspec):
+            if not self._syncing and self._s_pop:
+                val = int(row.get_value())
+                self._s_pop.set_uint("gap-inner", val)
+                self._s_pop.set_uint("gap-outer", val)
+
+        def _toggle_extension(self, uuid, enable):
+            if self._syncing:
+                return
+            if shutil.which("gnome-extensions"):
+                action = "enable" if enable else "disable"
+                subprocess.run(
+                    ["gnome-extensions", action, uuid],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    timeout=5,
+                    check=False,
+                )
+            elif self._s_shell:
+                current = list(self._s_shell.get_strv("enabled-extensions"))
+                if enable and uuid not in current:
+                    current.append(uuid)
+                elif not enable and uuid in current:
+                    current = [x for x in current if x != uuid]
+                self._s_shell.set_strv("enabled-extensions", current)
+
+        def _set_power_sleep(self, key, keep_awake):
+            if not self._syncing and self._s_power:
+                self._s_power.set_string(key, "nothing" if keep_awake else "suspend")
+
+        def _on_no_blank_toggled(self, row, _pspec):
+            if not self._syncing and self._s_session:
+                self._s_session.set_uint("idle-delay", 0 if row.get_active() else 300)
+
+        def _on_dim_toggled(self, row, _pspec):
+            if not self._syncing and self._s_power:
+                self._s_power.set_boolean("idle-dim", row.get_active())
+
+    class AppearanceApp(Adw.Application):
+        def __init__(self):
+            super().__init__(application_id=APP_ID, flags=Gio.ApplicationFlags.FLAGS_NONE)
+            self._win = None
+
+        def do_startup(self):
+            Adw.Application.do_startup(self)
+            provider = Gtk.CssProvider()
+            provider.load_from_string(APP_CSS)
+            display = Gdk.Display.get_default()
+            if display is not None:
+                Gtk.StyleContext.add_provider_for_display(
+                    display, provider, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION
+                )
+
+        def do_activate(self):
+            if self._win is None:
+                self._win = AppearanceWindow(self)
+            self._win.present()
+
+    app = AppearanceApp()
+    return app.run(None)
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(
+        prog="02os-appearance",
+        description="02 Appearance — manage themes (01, 02, 03) and desktop behavior.",
+    )
+    parser.add_argument("--apply", choices=VALID_THEMES, metavar="THEME",
+                        help="Apply theme 01, 02, or 03 and exit")
+    parser.add_argument("--button-side", choices=("right", "left", "keep"), default="right",
+                        help="Window button side when using --apply (default: right)")
+    parser.add_argument("--buttons", choices=("right", "left"),
+                        help="Move window control buttons right or left and exit")
+    parser.add_argument("--keep-awake", choices=("on", "off"),
+                        help="Toggle automatic suspend and screen blanking and exit")
+    parser.add_argument("--status", action="store_true",
+                        help="Print current appearance status as JSON and exit")
+    parser.add_argument("--no-gsettings", action="store_true",
+                        help="Only write CSS files and appearance marker (skip gsettings)")
+    parser.add_argument("--data-dir", type=Path, default=None,
+                        help="Override theme presets directory")
+    parser.add_argument("--config-dir", type=Path, default=None,
+                        help="Override XDG user config directory")
+    args = parser.parse_args(argv)
+
+    did_cli = False
+    if args.apply:
+        result = apply_theme(
+            args.apply,
+            data_dir=args.data_dir,
+            config_dir=args.config_dir,
+            button_side=args.button_side,
+            apply_dconf=not args.no_gsettings,
+        )
+        print(json.dumps(result))
+        did_cli = True
+    if args.buttons:
+        if not args.no_gsettings:
+            gsettings_set_raw(SCHEMA_WM_PREFS, "button-layout", f"'{layout_for_side(args.buttons)}'")
+        print(json.dumps({"button_side": args.buttons, "button_layout": layout_for_side(args.buttons)}))
+        did_cli = True
+    if args.keep_awake:
+        if not args.no_gsettings:
+            set_keep_awake(args.keep_awake == "on")
+        print(json.dumps({"keep_awake": args.keep_awake == "on"}))
+        did_cli = True
+    if args.status:
+        print(json.dumps(collect_status(config_dir=args.config_dir), indent=2))
+        did_cli = True
+    if did_cli:
+        return 0
+    return launch_gui(data_dir=args.data_dir, config_dir=args.config_dir)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

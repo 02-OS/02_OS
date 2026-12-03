@@ -163,8 +163,17 @@ class Plugin:
                 raise RuntimeError("Unsupported initramfs encryption hook ordering")
         hooks.insert(insert_at, "plymouth")
         installation._hooks = hooks
-        for parameter in ("quiet", "splash"):
-            if parameter not in parameters:
+        for parameter in (
+            "quiet",
+            "splash",
+            "loglevel=3",
+            "rd.systemd.show_status=auto",
+            "rd.udev.log_level=3",
+            "vt.global_cursor_default=0",
+        ):
+            key = parameter.split("=", 1)[0]
+            if not any(existing == parameter or (("=" in parameter) and existing.startswith(key + "="))
+                       for existing in parameters):
                 parameters.append(parameter)
 
     def _activate_theme(self, installation):
@@ -180,14 +189,14 @@ class Plugin:
             if not (plymouth_conf.is_file() and mkinitcpio_conf.is_file()):
                 return None, False
             presets = []
-            has_arch_splash = False
+            has_uki_splash = False
             if preset_dir.is_dir():
                 for preset in sorted(preset_dir.glob("*.preset")):
                     if not preset.is_file() or preset.is_symlink():
                         continue
                     data = preset.read_bytes()
-                    if b"splash-arch.bmp" in data:
-                        has_arch_splash = True
+                    if b"splash-arch.bmp" in data or b"--splash" in data:
+                        has_uki_splash = True
                     presets.append((preset.name, hashlib.sha256(data).hexdigest()))
             return (
                 tuple(getattr(installation, "_hooks", ()) or ()),
@@ -195,23 +204,23 @@ class Plugin:
                 plymouth_conf.stat().st_mtime_ns,
                 mkinitcpio_conf.stat().st_mtime_ns,
                 tuple(presets),
-            ), has_arch_splash
+            ), has_uki_splash
 
-        state, has_arch_splash = snapshot_state()
+        state, has_uki_splash = snapshot_state()
         if (
             state is not None
-            and not has_arch_splash
+            and not has_uki_splash
             and getattr(installation, "_02os_theme_activated_state", None) == state
         ):
             return
         installation.arch_chroot(f"plymouth-set-default-theme {PLYMOUTH_THEME}")
-        # The linux preset ships splash-arch.bmp. Rewrite it before this UKI
-        # build, and again from the pacman hooks on any later kernel install.
+        # Strip any UKI --splash bitmap (including splash-arch.bmp) so systemd-stub
+        # never paints a rectangular early box or duplicates Plymouth 02-zero-portal.
         installation.arch_chroot("/usr/local/bin/02os-apply-boot-splash")
         if not installation.mkinitcpio(["-P"]):
             raise RuntimeError("Could not generate the installed Plymouth initramfs")
-        updated_state, updated_has_arch_splash = snapshot_state()
-        if updated_state is not None and not updated_has_arch_splash:
+        updated_state, updated_has_uki_splash = snapshot_state()
+        if updated_state is not None and not updated_has_uki_splash:
             installation._02os_theme_activated_state = updated_state
 
     def _configure_boot_branding(self, installation):
@@ -291,6 +300,21 @@ class Plugin:
                        retitle_owned_boot_text(original, parameters, selected))
             if updated != original:
                 path.write_text(updated)
+        if selected == "systemd":
+            loader_paths = []
+            if boot is not None and getattr(boot, "relative_mountpoint", None) is not None:
+                loader_paths.append(root / boot.relative_mountpoint / "loader/loader.conf")
+            if efi is not None and getattr(efi, "relative_mountpoint", None) is not None:
+                efi_loader = root / efi.relative_mountpoint / "loader/loader.conf"
+                if efi_loader not in loader_paths:
+                    loader_paths.append(efi_loader)
+            for loader_conf in loader_paths:
+                if not loader_conf.is_file() or loader_conf.is_symlink():
+                    continue
+                original = loader_conf.read_text(encoding="utf-8")
+                updated = configure_systemd_boot_loader_text(original)
+                if updated != original:
+                    loader_conf.write_text(updated, encoding="utf-8")
 
     def _install_desktop_packages(self, installation):
         add = getattr(installation, "add_additional_packages", None)
@@ -461,6 +485,35 @@ def retitle_owned_boot_text(text, kernel_parameters, kind):
             result.append(retitle_boot_text(block) if owns(options) else block)
         return "".join(result)
     return text
+
+
+def configure_systemd_boot_loader_text(text, timeout="0"):
+    """Hide systemd-boot countdown on normal boot and keep firmware GOP mode.
+
+    Hold Space during power-on (or run `systemctl reboot --boot-loader-menu=5`)
+    to show the boot menu, fallback UKI, and firmware entry at any time.
+    """
+    out = []
+    saw_timeout = False
+    saw_console = False
+    for line in text.splitlines():
+        stripped = line.lstrip()
+        if stripped == "timeout" or stripped.startswith(("timeout ", "timeout\t")):
+            if not saw_timeout:
+                out.append(f"timeout {timeout}")
+                saw_timeout = True
+            continue
+        if stripped == "console-mode" or stripped.startswith(("console-mode ", "console-mode\t")):
+            if not saw_console:
+                out.append("console-mode keep")
+                saw_console = True
+            continue
+        out.append(line)
+    if not saw_timeout:
+        out.append(f"timeout {timeout}")
+    if not saw_console:
+        out.append("console-mode keep")
+    return "\n".join(out) + "\n"
 
 
 def _add_02os_efistub_bootloader(installation, boot_partition, root, uki_enabled=False):

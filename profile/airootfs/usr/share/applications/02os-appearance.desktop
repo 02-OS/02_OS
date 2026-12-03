@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=02 Appearance
+GenericName=Desktop Theme and Behavior Settings
+Comment=Switch 01, 02, and 03 themes and configure window controls, dock, motion, and sleep behavior
+Exec=/usr/local/bin/02os-appearance
+Icon=02os-logo
+Terminal=false
+Categories=Settings;DesktopSettings;GTK;
+Keywords=appearance;theme;01;02;03;dock;panel;buttons;layout;corners;tiling;sleep;awake;
+StartupNotify=true
+StartupWMClass=xyz.o2os.Appearance

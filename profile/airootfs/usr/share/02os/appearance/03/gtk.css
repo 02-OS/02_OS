@@ -1,0 +1,15 @@
+@import url("gtk-window-controls.css");
+
+window,
+.csd,
+headerbar,
+.titlebar {
+  border-radius: 6px;
+}
+
+button.minimize,
+button.maximize,
+button.close {
+  border-radius: 4px;
+  padding: 4px;
+}

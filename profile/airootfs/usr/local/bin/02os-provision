@@ -184,6 +184,9 @@ required=(
   etc/02os/appearance
   usr/share/02os/boot-splash.bmp
   usr/local/bin/02os-apply-boot-splash
+  usr/local/bin/02os-configure-boot-loader
+  usr/local/bin/02os-appearance
+  usr/share/applications/02os-appearance.desktop
   usr/local/bin/02os-check-installed-session
   usr/share/libalpm/hooks/50-02os-boot-splash.hook
   usr/share/libalpm/hooks/95-02os-boot-splash-new-kernel.hook
@@ -223,6 +226,8 @@ is_packaged_entry() {
     etc/dconf/db/local.d/00-02os|etc/dconf/db/local.d/10-variant|etc/02os/appearance|\
     etc/dconf/db/gdm.d/00-02os-branding|\
     usr/share/02os/boot-splash.bmp|usr/local/bin/02os-apply-boot-splash|\
+    usr/local/bin/02os-configure-boot-loader|usr/local/bin/02os-appearance|\
+    usr/share/applications/02os-appearance.desktop|\
     usr/local/bin/02os-check-installed-session|\
     usr/share/libalpm/hooks/50-02os-boot-splash.hook|\
     usr/share/libalpm/hooks/95-02os-boot-splash-new-kernel.hook|\

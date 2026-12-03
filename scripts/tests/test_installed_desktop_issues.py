@@ -114,26 +114,33 @@ class InstalledDesktopIssueTests(unittest.TestCase):
         self.assertIn("autohide=true", variant)
         self.assertIn("dock-fixed=false", variant)
         self.assertIn("dock-position='BOTTOM'", variant)
+        self.assertIn("button-layout='appmenu:minimize,maximize,close'", variant)
         self.assertNotIn("['<Super>Up']", variant)
+        self.assertTrue((OVERLAY / "usr/local/bin/02os-appearance").is_file())
+        self.assertTrue((OVERLAY / "usr/share/applications/02os-appearance.desktop").is_file())
+        for preset in ("01", "02", "03"):
+            self.assertTrue((OVERLAY / "usr/share/02os/appearance" / preset / "dconf").is_file())
         base = (OVERLAY / "etc/dconf/db/local.d/00-02os").read_text()
         self.assertIn("clock-show-weekday=true", base)
         self.assertIn("toggle-maximized=['<Super>m']", base)
 
-    def test_boot_splash_replaces_arch_bitmap_and_survives_a_second_rebuild(self):
+    def test_boot_splash_strips_uki_splash_and_survives_a_second_rebuild(self):
         committed = (OVERLAY / "usr/share/02os/boot-splash.bmp").read_bytes()
         self.assertEqual(committed, self.splash.render_boot_splash())
         self.assertTrue(committed.startswith(b"BM"))
         self.assertNotIn(b"Arch", committed)
         with tempfile.TemporaryDirectory(prefix="02os-splash-") as tmp:
             root = Path(tmp)
-            splash = root / "usr/share/02os/boot-splash.bmp"
-            splash.parent.mkdir(parents=True)
-            shutil.copyfile(OVERLAY / "usr/share/02os/boot-splash.bmp", splash)
+            (root / "etc/plymouth").mkdir(parents=True)
+            (root / "etc/plymouth/plymouthd.conf").write_text("[Daemon]\nTheme=02-zero-portal\nShowDelay=0\n")
             preset = root / "etc/mkinitcpio.d/linux.preset"
             preset.parent.mkdir(parents=True)
             preset.write_text(ARCH_PRESET)
-            custom = root / "etc/mkinitcpio.d/custom.preset"
-            custom.write_text('default_options="--splash /usr/share/custom/mark.bmp"\n')
+            legacy_box = root / "etc/mkinitcpio.d/legacy.preset"
+            legacy_box.write_text(
+                'ALL_splash="/usr/share/02os/boot-splash.bmp"\n'
+                'default_options="--splash=/usr/share/02os/boot-splash.bmp -S kms"\n'
+            )
             bare = root / "etc/mkinitcpio.d/linux-lts.preset"
             bare.write_text('default_options=""\n')
             for _ in range(2):
@@ -141,15 +148,23 @@ class InstalledDesktopIssueTests(unittest.TestCase):
                 self.assertEqual(result.returncode, 0, result.stderr)
             text = preset.read_text()
             self.assertNotIn("splash-arch.bmp", text)
-            self.assertEqual(text.count("/usr/share/02os/boot-splash.bmp"), 2)
-            self.assertIn("--splash /usr/share/custom/mark.bmp", custom.read_text())
-            self.assertNotIn("splash-arch.bmp", custom.read_text())
-            self.assertIn("--splash /usr/share/02os/boot-splash.bmp", bare.read_text())
+            self.assertNotIn("--splash", text)
+            self.assertIn('default_options=""', text)
+            self.assertIn('fallback_options="-S autodetect"', text)
+            legacy_text = legacy_box.read_text()
+            self.assertNotIn("--splash", legacy_text)
+            self.assertIn('default_options="-S kms"', legacy_text)
+            self.assertIn('#ALL_splash=""', legacy_text)
+            self.assertEqual(bare.read_text(), 'default_options=""\n')
             again = preset.read_text()
             subprocess.run([str(SPLASH_SCRIPT), str(root)], check=True, timeout=10)
             self.assertEqual(preset.read_text(), again)
             self.assertEqual(self.session.check_boot_splash(root), "splash-presets:3")
             self.assertEqual(self.session.check_boot_splash(root), "splash-presets:3")
+            # Guard: check_boot_splash rejects any preset that reintroduces a UKI --splash bitmap.
+            bare.write_text('default_options="--splash /usr/share/02os/boot-splash.bmp"\n')
+            with self.assertRaisesRegex(ValueError, "--splash"):
+                self.session.check_boot_splash(root)
 
     def test_commented_fallback_uki_becomes_a_separate_recovery_entry(self):
         commented = """\
@@ -344,7 +359,7 @@ default_options="--splash /usr/share/systemd/bootctl/splash-arch.bmp"
         with tempfile.TemporaryDirectory(prefix="02os-activate-theme-") as tmp:
             root = Path(tmp)
             (root / "etc/plymouth").mkdir(parents=True)
-            (root / "etc/plymouth/plymouthd.conf").write_text("[Daemon]\nTheme=02-zero-portal\n", encoding="utf-8")
+            (root / "etc/plymouth/plymouthd.conf").write_text("[Daemon]\nTheme=02-zero-portal\nShowDelay=0\n", encoding="utf-8")
             (root / "etc/mkinitcpio.conf").write_text("HOOKS=(base systemd kms plymouth filesystems)\n", encoding="utf-8")
             (root / "etc/mkinitcpio.d").mkdir(parents=True)
             preset = root / "etc/mkinitcpio.d/linux.preset"

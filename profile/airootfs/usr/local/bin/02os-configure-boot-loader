@@ -1,0 +1,97 @@
+#!/bin/bash
+# Configure systemd-boot loader.conf for seamless silent normal startup
+# (timeout 0, console-mode keep) while preserving fallback/recovery access.
+# Users can reveal the boot menu at any time by holding Space during power-on
+# or running: systemctl reboot --boot-loader-menu=5
+set -euo pipefail
+
+timeout_value="0"
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --timeout)
+      [[ $# -ge 2 ]] || { echo "02os-configure-boot-loader: --timeout requires a value" >&2; exit 2; }
+      if [[ ! "$2" =~ ^([0-9]+|menu-force|menu-hidden|menu-disabled)$ ]]; then
+        echo "02os-configure-boot-loader: invalid timeout $2" >&2
+        exit 2
+      fi
+      timeout_value="$2"
+      shift 2
+      ;;
+    -h|--help)
+      cat <<'EOF'
+Usage: 02os-configure-boot-loader [--timeout VALUE] [ROOT]
+
+Set timeout (default: 0) and console-mode keep in systemd-boot loader.conf
+while preserving default entry, editor, comments, and custom options.
+Hold Space during boot to show the menu, or run:
+  systemctl reboot --boot-loader-menu=5
+EOF
+      exit 0
+      ;;
+    --)
+      shift
+      break
+      ;;
+    -*)
+      echo "02os-configure-boot-loader: unknown option $1" >&2
+      exit 2
+      ;;
+    *)
+      break
+      ;;
+  esac
+done
+
+root="${1:-/}"
+root="${root%/}"
+prefix="${root}"
+if [[ -z "${root}" || "${root}" == "/" ]]; then
+  prefix=""
+fi
+
+update_loader_conf() {
+  local conf="$1"
+  if [[ -L "${conf}" || ! -f "${conf}" ]]; then
+    return 0
+  fi
+  local dir tmp before_sum after_sum
+  dir="$(dirname -- "${conf}")"
+  tmp="$(mktemp "${dir}/.loader.conf.XXXXXX")"
+  if ! awk -v tval="${timeout_value}" '
+    BEGIN { saw_timeout = 0; saw_console = 0 }
+    /^[[:space:]]*timeout([[:space:]]+|$)/ {
+      if (!saw_timeout) {
+        print "timeout " tval
+        saw_timeout = 1
+      }
+      next
+    }
+    /^[[:space:]]*console-mode([[:space:]]+|$)/ {
+      if (!saw_console) {
+        print "console-mode keep"
+        saw_console = 1
+      }
+      next
+    }
+    { print }
+    END {
+      if (!saw_timeout) print "timeout " tval
+      if (!saw_console) print "console-mode keep"
+    }
+  ' "${conf}" > "${tmp}"; then
+    rm -f -- "${tmp}"
+    return 1
+  fi
+  before_sum="$(sha256sum -- "${conf}" | awk '{print $1}')"
+  after_sum="$(sha256sum -- "${tmp}" | awk '{print $1}')"
+  if [[ "${before_sum}" != "${after_sum}" ]]; then
+    chmod --reference="${conf}" -- "${tmp}"
+    mv -f -- "${tmp}" "${conf}"
+    echo "02os-configure-boot-loader: updated ${conf} (timeout ${timeout_value}, console-mode keep)"
+  else
+    rm -f -- "${tmp}"
+  fi
+}
+
+update_loader_conf "${prefix}/boot/loader/loader.conf"
+update_loader_conf "${prefix}/efi/loader/loader.conf"

@@ -79,8 +79,8 @@ def check_appearance(root):
             raise ValueError(f"{DOCK} {key} is {dock.get(key)!r}, expected {value}")
     if defaults.get(INTERFACE, {}).get("clock-show-weekday") != "true":
         raise ValueError("top panel weekday clock is not enabled")
-    if defaults.get(WM, {}).get("button-layout") != "'close,minimize,maximize:'":
-        raise ValueError("variant 02 window buttons are not on the left")
+    if defaults.get(WM, {}).get("button-layout") != "'appmenu:minimize,maximize,close'":
+        raise ValueError("variant 02 default window buttons are not on the right")
     if "toggle-maximized" in defaults.get("org/gnome/desktop/wm/keybindings", {}):
         if defaults["org/gnome/desktop/wm/keybindings"].get("toggle-maximized") == "['<Super>Up']":
             raise ValueError("variant file reintroduced Super+Up maximize")
@@ -93,6 +93,16 @@ def check_appearance(root):
     for rel in ("etc/skel/.config/gtk-3.0/gtk.css", "etc/skel/.config/gtk-4.0/gtk.css"):
         if not (root / rel).is_file():
             raise ValueError(f"missing variant appearance stylesheet {rel}")
+    app_bin = root / "usr/local/bin/02os-appearance"
+    app_desktop = root / "usr/share/applications/02os-appearance.desktop"
+    if not app_bin.is_file():
+        raise ValueError("missing 02 Appearance app binary (/usr/local/bin/02os-appearance)")
+    if not app_desktop.is_file():
+        raise ValueError("missing 02 Appearance desktop entry")
+    for preset in ("01", "02", "03"):
+        for fname in ("dconf", "gtk.css", "shell.css"):
+            if not (root / "usr/share/02os/appearance" / preset / fname).is_file():
+                raise ValueError(f"missing appearance preset file {preset}/{fname}")
     return variant
 
 
@@ -119,23 +129,26 @@ def _active_options_assignments(text):
 
 
 def check_boot_splash(root):
-    splash = root / SPLASH
-    if not splash.is_file() or splash.is_symlink():
-        raise ValueError(f"missing {SPLASH}")
-    header = splash.read_bytes()[:2]
-    if header != b"BM":
-        raise ValueError("02_OS boot splash is not a BMP")
+    plymouth_conf = root / "etc/plymouth/plymouthd.conf"
+    if plymouth_conf.is_file() and not plymouth_conf.is_symlink():
+        plymouth_text = plymouth_conf.read_text(encoding="utf-8", errors="replace")
+        if "Theme=02-zero-portal" not in plymouth_text:
+            raise ValueError("plymouthd.conf does not select Theme=02-zero-portal")
+        if "ShowDelay=0" not in plymouth_text:
+            raise ValueError("plymouthd.conf does not set ShowDelay=0")
     preset_dir = root / "etc/mkinitcpio.d"
     if not preset_dir.is_dir():
-        return "splash-bmp"
+        return "splash-plymouth-only"
     presets = [path for path in sorted(preset_dir.glob("*.preset")) if path.is_file() and not path.is_symlink()]
     for preset in presets:
         text = preset.read_text(encoding="utf-8", errors="replace")
         if ARCH_SPLASH in text:
             raise ValueError(f"{preset.name} still shows the Arch splash")
         for key, value in _active_options_assignments(text):
-            if "--splash" not in value:
-                raise ValueError(f"{preset.name} {key} does not name a splash")
+            if "--splash" in value:
+                raise ValueError(
+                    f"{preset.name} {key} embeds a UKI --splash bitmap (duplicates full-screen Plymouth splash)"
+                )
         default_uki = _active_assignment(text, "default_uki")
         if default_uki:
             fallback_uki = _active_assignment(text, "fallback_uki")
@@ -152,8 +165,8 @@ def check_boot_splash(root):
             fallback_options = _active_assignment(text, "fallback_options") or ""
             if "-S autodetect" not in fallback_options:
                 raise ValueError(f"{preset.name} fallback is not built without autodetect")
-            if "--splash" not in fallback_options:
-                raise ValueError(f"{preset.name} fallback_options does not name a splash")
+            if "--splash" in fallback_options:
+                raise ValueError(f"{preset.name} fallback_options embeds a UKI --splash bitmap")
     return f"splash-presets:{len(presets)}"
 
 

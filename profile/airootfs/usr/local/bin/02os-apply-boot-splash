@@ -1,12 +1,15 @@
 #!/bin/bash
-# Replace the Arch unified-kernel splash before mkinitcpio builds an image.
-# Uses only base utilities (bash, awk, grep, coreutils) so it runs safely
+# Strip UKI .splash bitmaps (including Arch's splash-arch.bmp and any static
+# boxed BMP) before mkinitcpio builds an image so systemd-stub never paints
+# a rectangular splash or duplicates the full-screen Plymouth 02-zero-portal
+# boot animation. Also ensures UKI presets maintain a separate fallback UKI
+# in the same directory as default_uki without modifying non-UKI presets.
+#
+# Uses only Arch base utilities (bash, awk, grep, coreutils) so it runs safely
 # inside minimal chroots during archinstall before python is installed.
-# A missing preset directory is not an error: the kernel package may not be
-# unpacked yet. Later kernel installs run this via 50- and 95- pacman hooks.
+# Later kernel installs run this via 50- and 95- pacman hooks.
 set -euo pipefail
 
-splash_path="/usr/share/02os/boot-splash.bmp"
 arch_splash="/usr/share/systemd/bootctl/splash-arch.bmp"
 rebuild_changed=0
 
@@ -41,12 +44,6 @@ if [[ "${root}" == "/" ]]; then
   prefix=""
 fi
 
-splash="${prefix}${splash_path}"
-if [[ ! -f "${splash}" || -L "${splash}" ]]; then
-  echo "02os-apply-boot-splash: missing ${splash}" >&2
-  exit 1
-fi
-
 preset_dir="${prefix}/etc/mkinitcpio.d"
 if [[ ! -d "${preset_dir}" ]]; then
   echo "02os-apply-boot-splash: no preset directory at ${preset_dir}" >&2
@@ -70,7 +67,7 @@ rewrite_preset() {
   local tmp before_sum after_sum
   tmp="$(mktemp "${preset_dir}/.$(basename -- "${preset}").XXXXXX")"
 
-  if ! awk -v splash="${splash_path}" -v arch="${arch_splash}" '
+  if ! awk '
     function ltrim(s) {
       sub(/^[[:space:]]+/, "", s)
       return s
@@ -81,15 +78,6 @@ rewrite_preset() {
     }
     function trim(s) {
       return rtrim(ltrim(s))
-    }
-    function replace_literal(str, find, repl,    out, pos, flen) {
-      out = ""
-      flen = length(find)
-      while ((pos = index(str, find)) > 0) {
-        out = out substr(str, 1, pos - 1) repl
-        str = substr(str, pos + flen)
-      }
-      return out str
     }
     function strip_inline_comment(raw,    i, ch, in_s, in_d, sq) {
       sq = sprintf("%c", 39)
@@ -130,6 +118,49 @@ rewrite_preset() {
       }
       return "\"" val "\""
     }
+    # Remove any --splash <path> or --splash=<path> flags from an options string.
+    function strip_splash_flags(opts,    i, len, ch, tok, in_s, in_d, sq, skip_next, out) {
+      sq = sprintf("%c", 39)
+      len = length(opts)
+      i = 1
+      skip_next = 0
+      out = ""
+      while (i <= len) {
+        while (i <= len && substr(opts, i, 1) ~ /[[:space:]]/) i++
+        if (i > len) break
+        tok = ""
+        in_s = 0
+        in_d = 0
+        while (i <= len) {
+          ch = substr(opts, i, 1)
+          if (ch == sq && !in_d) {
+            in_s = !in_s
+            tok = tok ch
+          } else if (ch == "\"" && !in_s) {
+            in_d = !in_d
+            tok = tok ch
+          } else if (ch ~ /[[:space:]]/ && !in_s && !in_d) {
+            break
+          } else {
+            tok = tok ch
+          }
+          i++
+        }
+        if (skip_next) {
+          skip_next = 0
+          continue
+        }
+        if (tok == "--splash") {
+          skip_next = 1
+          continue
+        }
+        if (substr(tok, 1, 9) == "--splash=") {
+          continue
+        }
+        out = (out == "") ? tok : (out " " tok)
+      }
+      return out
+    }
     function dirname_posix(p,    i) {
       while (length(p) > 1 && substr(p, length(p), 1) == "/") {
         p = substr(p, 1, length(p) - 1)
@@ -153,19 +184,51 @@ rewrite_preset() {
       return (substr(t, 1, 1) != "#" && substr(t, 1, length(key) + 1) == key "=")
     }
     {
-      # Pass 1: replace Arch splash literal anywhere and collect active keys.
-      line = replace_literal($0, arch, splash)
-      lines[++n] = line
+      # Pass 1: sanitize any splash assignment or --splash flag (active or commented).
+      line = $0
       s = trim(line)
       if (s != "" && substr(s, 1, 1) != "#" && s ~ /^[A-Za-z0-9_]+=/) {
         eq = index(s, "=")
         k = substr(s, 1, eq - 1)
         v = substr(s, eq + 1)
+        if (k ~ /_splash$/) {
+          # Disable legacy ALL_splash / default_splash / fallback_splash directives.
+          line = "#" k "=\"\""
+          lines[++n] = line
+          next
+        }
+        uval = unquote(v)
+        if (k ~ /_options$/) {
+          cleaned = strip_splash_flags(uval)
+          if (cleaned != uval) {
+            match(line, /^[[:space:]]*/)
+            indent = substr(line, 1, RLENGTH)
+            line = indent k "=" quoted(cleaned)
+            uval = cleaned
+          }
+        }
         if (!(k in active)) {
           active_order[++num_active] = k
         }
-        active[k] = unquote(v)
+        active[k] = uval
+      } else if (line ~ /^[[:space:]]*#[[:space:]]*[A-Za-z0-9_]+=/) {
+        h = index(line, "#")
+        indent = substr(line, 1, h - 1)
+        after_h = ltrim(substr(line, h + 1))
+        eq = index(after_h, "=")
+        k = substr(after_h, 1, eq - 1)
+        rest = substr(after_h, eq + 1)
+        if (k ~ /_options$/) {
+          uval = unquote(rest)
+          cleaned = strip_splash_flags(uval)
+          if (cleaned != uval) {
+            line = indent "#" k "=" quoted(cleaned)
+          }
+        } else if (k ~ /_splash$/ && index(rest, "splash-arch.bmp") > 0) {
+          line = indent "#" k "=\"\""
+        }
       }
+      lines[++n] = line
     }
     END {
       sq = sprintf("%c", 39)
@@ -251,13 +314,10 @@ rewrite_preset() {
           }
         }
 
-        # Ensure fallback_options has both -S autodetect and --splash.
-        fb_opts = ("fallback_options" in active) ? active["fallback_options"] : ""
+        # Ensure fallback_options includes -S autodetect and no --splash flag.
+        fb_opts = ("fallback_options" in active) ? strip_splash_flags(active["fallback_options"]) : ""
         if (index(fb_opts, "-S autodetect") == 0) {
           fb_opts = trim("-S autodetect " fb_opts)
-        }
-        if (index(fb_opts, "--splash") == 0) {
-          fb_opts = trim(fb_opts " --splash " splash)
         }
         if ("fallback_options" in active) {
           for (i = 1; i <= n; i++) {
@@ -272,20 +332,6 @@ rewrite_preset() {
         active["fallback_options"] = fb_opts
       }
 
-      # Ensure every active *_options line names a splash.
-      for (idx = 1; idx <= num_active; idx++) {
-        k = active_order[idx]
-        if (k ~ /_options$/ && index(active[k], "--splash") == 0) {
-          updated = trim(active[k] " --splash " splash)
-          for (i = 1; i <= n; i++) {
-            if (is_active_key(lines[i], k)) {
-              lines[i] = k "=" quoted(updated)
-            }
-          }
-          active[k] = updated
-        }
-      }
-
       for (i = 1; i <= n; i++) {
         print lines[i]
       }
@@ -295,9 +341,9 @@ rewrite_preset() {
     return 1
   fi
 
-  if grep -Fq -- "${arch_splash}" "${tmp}"; then
+  if grep -Fq -- "splash-arch.bmp" "${tmp}" || grep -Eq '^[[:space:]]*[^#[:space:]][^=]*_options=.*--splash' "${tmp}"; then
     rm -f -- "${tmp}"
-    echo "02os-apply-boot-splash: ${preset} still names the Arch splash" >&2
+    echo "02os-apply-boot-splash: ${preset} still configures a UKI splash" >&2
     exit 1
   fi
 

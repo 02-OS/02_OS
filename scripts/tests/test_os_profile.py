@@ -300,7 +300,18 @@ class OSProfileTests(unittest.TestCase):
         )
         desktop_packages = namespace["_read_installed_packages"](namespace["INSTALLED_PACKAGES"])
         self.assertEqual(installation.packages, ["plymouth"] + desktop_packages)
-        self.assertEqual(installation._kernel_params, ["root=UUID=installed-root", "quiet", "splash"])
+        self.assertEqual(
+            installation._kernel_params,
+            [
+                "root=UUID=installed-root",
+                "quiet",
+                "splash",
+                "loglevel=3",
+                "rd.systemd.show_status=auto",
+                "rd.udev.log_level=3",
+                "vt.global_cursor_default=0",
+            ],
+        )
         self.assertEqual(queries, [["arch-chroot", "-S", "/mnt/02os-target",
                                     "/usr/local/bin/02os-install-browsers", "--verify-only"]])
         self.assertEqual(installation.chroot_calls, [
@@ -897,6 +908,9 @@ class OSProfileTests(unittest.TestCase):
             "etc/02os/appearance",
             "usr/share/02os/boot-splash.bmp",
             "usr/local/bin/02os-apply-boot-splash",
+            "usr/local/bin/02os-configure-boot-loader",
+            "usr/local/bin/02os-appearance",
+            "usr/share/applications/02os-appearance.desktop",
             "usr/local/bin/02os-check-installed-session",
             "usr/share/libalpm/hooks/50-02os-boot-splash.hook",
             "usr/share/libalpm/hooks/95-02os-boot-splash-new-kernel.hook",

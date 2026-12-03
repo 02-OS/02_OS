@@ -60,7 +60,16 @@ class InstalledBootTests(unittest.TestCase):
                 self.assertEqual(target._hooks.index("plymouth"), target._hooks.index("kms") + 1)
                 encryption = "encrypt" if "encrypt" in hooks else "sd-encrypt"
                 self.assertLess(target._hooks.index("plymouth"), target._hooks.index(encryption))
-                self.assertEqual(target._kernel_params, parameters + ["splash"])
+                self.assertEqual(
+                    target._kernel_params,
+                    parameters + [
+                        "splash",
+                        "loglevel=3",
+                        "rd.systemd.show_status=auto",
+                        "rd.udev.log_level=3",
+                        "vt.global_cursor_default=0",
+                    ],
+                )
                 self.assertNotIn("archiso", target._hooks)
 
     def test_early_setup_precedes_image_generation_and_final_phase_reselects_theme(self):
@@ -630,9 +639,33 @@ class HardwareDefaultsTests(unittest.TestCase):
             self.assertEqual(res.returncode, 0, res.stderr + res.stdout)
             text = preset.read_text(encoding="utf-8")
             self.assertNotIn("splash-arch.bmp", text)
-            self.assertIn("/usr/share/02os/boot-splash.bmp", text)
+            self.assertNotIn("--splash", text)
+            self.assertIn('default_options=""', text)
             self.assertIn('fallback_uki="/boot/EFI/Linux/arch-linux-fallback.efi"', text)
+            self.assertIn('fallback_options="-S autodetect"', text)
             self.assertIn("PRESETS=('default' 'fallback') # keep comment", text)
+
+    def test_configure_systemd_boot_loader_hides_menu_and_preserves_entries(self):
+        loader_script = Path(__file__).resolve().parents[2] / "profile/airootfs/usr/local/bin/02os-configure-boot-loader"
+        sample = "default @saved\ntimeout 3\nconsole-mode max\neditor no\n"
+        updated = self.module.configure_systemd_boot_loader_text(sample)
+        self.assertIn("default @saved\n", updated)
+        self.assertIn("timeout 0\n", updated)
+        self.assertIn("console-mode keep\n", updated)
+        self.assertIn("editor no\n", updated)
+        self.assertNotIn("timeout 3", updated)
+        with tempfile.TemporaryDirectory(prefix="02os-loader-") as tmp:
+            root = Path(tmp)
+            conf = root / "boot/loader/loader.conf"
+            conf.parent.mkdir(parents=True)
+            conf.write_text("default arch-linux.efi\ntimeout 5\n", encoding="utf-8")
+            res = subprocess.run([str(loader_script), str(root)], text=True, capture_output=True)
+            self.assertEqual(res.returncode, 0, res.stderr + res.stdout)
+            text = conf.read_text(encoding="utf-8")
+            self.assertEqual(text, "default arch-linux.efi\ntimeout 0\nconsole-mode keep\n")
+            res_custom = subprocess.run([str(loader_script), "--timeout", "3", str(root)], text=True, capture_output=True)
+            self.assertEqual(res_custom.returncode, 0, res_custom.stderr + res_custom.stdout)
+            self.assertIn("timeout 3\n", conf.read_text(encoding="utf-8"))
 
 
 if __name__ == "__main__":
