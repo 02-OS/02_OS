@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<schemalist>
+  <schema id="org.gnome.shell.extensions.o2os-snap" path="/org/gnome/shell/extensions/o2os-snap/">
+    <key name="enabled" type="b">
+      <default>true</default>
+      <summary>Enable drag-to-top Snap Layouts</summary>
+    </key>
+    <key name="show-panel-button" type="b">
+      <default>false</default>
+      <summary>Show optional Snap Layouts grid button in the panel</summary>
+    </key>
+    <key name="tiling-handoff" type="s">
+      <choices>
+        <choice value="disable-tiling"/>
+        <choice value="float-window"/>
+        <choice value="hide-while-tiling"/>
+      </choices>
+      <default>'disable-tiling'</default>
+      <summary>Behavior when Pop Shell auto-tiling is active</summary>
+      <description>Choose whether dropping onto a snap zone disables auto-tiling, floats the window into the zone, or hides the snap bar while auto-tiling is enabled.</description>
+    </key>
+    <key name="snap-gap" type="i">
+      <default>6</default>
+      <range min="0" max="24"/>
+      <summary>Gap between snapped window zones in pixels</summary>
+    </key>
+    <key name="trigger-height" type="i">
+      <default>44</default>
+      <range min="20" max="96"/>
+      <summary>Top-center drag trigger band height in pixels</summary>
+    </key>
+    <key name="open-snap-picker" type="as">
+      <default>['&lt;Super&gt;z']</default>
+      <summary>Shortcut to toggle the interactive Snap Layout picker</summary>
+    </key>
+  </schema>
+</schemalist>

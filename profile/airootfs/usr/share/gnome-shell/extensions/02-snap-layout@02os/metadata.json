@@ -1,0 +1,10 @@
+{
+  "uuid": "02-snap-layout@02os",
+  "name": "02_OS Snap Layouts",
+  "description": "Drag windows to top-center or press Super+Z to snap into clean multi-zone layouts.",
+  "shell-version": [
+    "51"
+  ],
+  "settings-schema": "org.gnome.shell.extensions.o2os-snap",
+  "version": 1
+}

@@ -85,8 +85,9 @@ def check_appearance(root):
         if defaults["org/gnome/desktop/wm/keybindings"].get("toggle-maximized") == "['<Super>Up']":
             raise ValueError("variant file reintroduced Super+Up maximize")
     enabled_exts = defaults.get("org/gnome/shell", {}).get("enabled-extensions", "")
-    if "'02-shell-theme@02os'" not in enabled_exts:
-        raise ValueError("02-shell-theme@02os is not enabled in dconf defaults")
+    for ext_uuid in ("02-shell-theme@02os", "02-panel-layout@02os", "02-snap-layout@02os"):
+        if f"'{ext_uuid}'" not in enabled_exts:
+            raise ValueError(f"{ext_uuid} is not enabled in dconf defaults")
     shell_css = root / "usr/share/gnome-shell/extensions/02-shell-theme@02os/stylesheet.css"
     if not shell_css.is_file():
         raise ValueError("missing 02-shell-theme@02os stylesheet")
@@ -99,6 +100,21 @@ def check_appearance(root):
         raise ValueError("missing 02 Appearance app binary (/usr/local/bin/02os-appearance)")
     if not app_desktop.is_file():
         raise ValueError("missing 02 Appearance desktop entry")
+    if not (root / "usr/local/bin/02os-oobe").is_file():
+        raise ValueError("missing first-boot onboarding binary (/usr/local/bin/02os-oobe)")
+    if not (root / "etc/xdg/autostart/02os-oobe.desktop").is_file():
+        raise ValueError("missing first-boot onboarding autostart entry")
+    # On installed targets (where the live archinstall plugin is absent), ensure
+    # no live-only graphical installer binaries, helpers, or autostart entries leaked.
+    if not (root / "usr/local/share/02os/archinstall_plugin.py").exists():
+        for live_only in (
+            "usr/local/bin/02os-setup",
+            "usr/local/libexec/02os-setup-helper",
+            "usr/share/polkit-1/actions/xyz.o2os.Setup.policy",
+            "etc/xdg/autostart/02os-setup-welcome.desktop",
+        ):
+            if (root / live_only).exists() or (root / live_only).is_symlink():
+                raise ValueError(f"live-only installer file leaked into installed system: {live_only}")
     for preset in ("01", "02", "03"):
         for fname in ("dconf", "gtk.css", "shell.css"):
             if not (root / "usr/share/02os/appearance" / preset / fname).is_file():

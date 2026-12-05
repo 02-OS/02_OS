@@ -29,6 +29,7 @@ mtools
 nfs-utils
 ntfsprogs
 nvme-cli
+parted
 reflector
 squashfs-tools
 syslinux
@@ -84,9 +85,11 @@ adw-gtk-theme
 capitaine-cursors
 greetd
 gsettings-desktop-schemas
+gtk4
 gvfs
 gvfs-mtp
 jq
+libadwaita
 libnotify
 papirus-icon-theme
 pavucontrol
@@ -115,6 +118,7 @@ firefox
 git
 google-chrome
 python
+python-gobject
 sqlite
 
 # GNOME (default session, Pop-style floating desktop)

@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE policyconfig PUBLIC
+ "-//freedesktop//DTD PolicyKit Policy Configuration 1.0//EN"
+ "http://www.freedesktop.org/standards/PolicyKit/1/policyconfig.dtd">
+<!--
+  PolicyKit action definition for 02 Setup's privileged backend (live ISO only).
+  Note for live-session integration: allow `subject.user == "live"` to invoke
+  `xyz.o2os.setup.install` seamlessly in `/etc/polkit-1/rules.d/10-live-power.rules`.
+  This policy and `/usr/local/libexec/02os-setup-helper` must NOT be provisioned
+  into installed target systems.
+-->
+<policyconfig>
+  <vendor>02_OS</vendor>
+  <vendor_url>https://github.com/02-OS/02_OS</vendor_url>
+  <icon_name>system-software-install</icon_name>
+
+  <action id="xyz.o2os.setup.install">
+    <description>Install 02_OS and inspect or modify storage devices</description>
+    <message>Authentication is required to inspect disks or install 02_OS</message>
+    <defaults>
+      <allow_any>no</allow_any>
+      <allow_inactive>no</allow_inactive>
+      <allow_active>auth_admin_keep</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/local/libexec/02os-setup-helper</annotate>
+    <annotate key="org.freedesktop.policykit.exec.allow_gui">false</annotate>
+  </action>
+</policyconfig>

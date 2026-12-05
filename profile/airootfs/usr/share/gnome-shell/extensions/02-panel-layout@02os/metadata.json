@@ -1,0 +1,10 @@
+{
+  "uuid": "02-panel-layout@02os",
+  "name": "02_OS Panel Layout",
+  "description": "Manages unified bottom taskbar (01), floating dock (02), left rail (03), and desktop control D-Bus service.",
+  "shell-version": [
+    "51"
+  ],
+  "settings-schema": "org.gnome.shell.extensions.o2os-layout",
+  "version": 1
+}

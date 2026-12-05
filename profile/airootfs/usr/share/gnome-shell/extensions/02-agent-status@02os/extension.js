@@ -8,6 +8,13 @@ import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js';
 import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
 
 const EMPTY = { index_phase: 'idle', watched_count: 0, approvals: [] };
+const KNOWN_PHASES = new Set(['idle', 'indexing', 'complete', 'stale']);
+const PHASE_COLORS = Object.freeze({
+    idle: '#94a3b8',
+    indexing: '#38bdf8',
+    complete: '#34d399',
+    stale: '#fbbf24',
+});
 
 export function matchingApproval(approvals, typed) {
     const needle = `${typed ?? ''}`.trim().toLowerCase();
@@ -22,6 +29,37 @@ export function matchingApproval(approvals, typed) {
 export function pendingApprovalCount(approvals) {
     const rows = Array.isArray(approvals) ? approvals : [];
     return rows.filter(row => row && (row.decision === 'pending' || row.decision === 'ask')).length;
+}
+
+export function formatStatusIndicator(status, compact = true) {
+    const raw = status && typeof status === 'object' ? status : EMPTY;
+    const rawPhase = `${raw.index_phase ?? 'idle'}`.trim().toLowerCase() || 'idle';
+    const phaseKey = KNOWN_PHASES.has(rawPhase) ? rawPhase : 'idle';
+    const displayPhase = `${raw.index_phase ?? 'idle'}`.trim() || 'idle';
+    const watchedCount = Math.max(0, Number(raw.watched_count) || 0);
+    const approvals = Array.isArray(raw.approvals) ? raw.approvals : [];
+    const count = approvals.length;
+    const pending = pendingApprovalCount(approvals);
+    const badge = pending > 0 ? ` · [${pending} pending]` : '';
+    const verboseText = `02 agent: ${displayPhase} · ${watchedCount} repos · ${count} approvals${badge}`;
+    const isCompact = Boolean(compact);
+
+    return {
+        compact: isCompact,
+        phase: displayPhase,
+        phaseKey,
+        dotClass: `o2-phase-${phaseKey}`,
+        dotColor: PHASE_COLORS[phaseKey],
+        watchedCount,
+        count,
+        pending,
+        pendingText: pending > 0 ? `${pending}` : '',
+        showPending: pending > 0,
+        badge,
+        label: isCompact ? '02' : verboseText,
+        text: isCompact ? (pending > 0 ? `02 ${pending}` : '02') : verboseText,
+        accessibleName: verboseText,
+    };
 }
 
 function dataHome() {
@@ -148,6 +186,7 @@ export default class AgentStatusExtension extends Extension {
         this._status = EMPTY;
         this._seenPhase = null;
         this._seenIds = new Set();
+        this._lastRefreshed = 'never';
         this._rows = [];
         this._cancellable = new Gio.Cancellable();
         this._settings = null;
@@ -159,11 +198,95 @@ export default class AgentStatusExtension extends Extension {
         }
 
         this._button = new PanelMenu.Button(0.0, '02 agent status', false);
+        this._pill = new St.BoxLayout({
+            style_class: 'o2-agent-pill',
+            y_align: Clutter.ActorAlign.CENTER,
+        });
+        this._badgeLabel = new St.Label({
+            text: '02',
+            style_class: 'o2-agent-badge',
+            y_align: Clutter.ActorAlign.CENTER,
+        });
+        try {
+            if (this._badgeLabel.clutter_text?.set_ellipsize)
+                this._badgeLabel.clutter_text.set_ellipsize(0); // Pango.EllipsizeMode.NONE
+        } catch (_error) {}
+        this._dot = new St.Widget({
+            style_class: 'o2-agent-dot o2-phase-idle',
+            y_align: Clutter.ActorAlign.CENTER,
+        });
+        this._pendingLabel = new St.Label({
+            text: '',
+            style_class: 'o2-agent-pending',
+            y_align: Clutter.ActorAlign.CENTER,
+            visible: false,
+        });
+        try {
+            if (this._pendingLabel.clutter_text?.set_ellipsize)
+                this._pendingLabel.clutter_text.set_ellipsize(0);
+        } catch (_error) {}
         this._label = new St.Label({
             text: '02 agent: idle',
-            style_class: '02-agent-status',
+            style_class: '02-agent-status o2-agent-verbose',
+            y_align: Clutter.ActorAlign.CENTER,
+            visible: false,
         });
-        this._button.add_child(this._label);
+        try {
+            if (this._label.clutter_text?.set_ellipsize)
+                this._label.clutter_text.set_ellipsize(0);
+        } catch (_error) {}
+        this._pill.add_child(this._badgeLabel);
+        this._pill.add_child(this._dot);
+        this._pill.add_child(this._pendingLabel);
+        this._pill.add_child(this._label);
+        this._button.add_child(this._pill);
+
+        // Summary header inside dropdown menu
+        this._summaryItem = new PopupMenu.PopupBaseMenuItem({ reactive: false, can_focus: false });
+        const summaryBox = new St.BoxLayout({
+            orientation: Clutter.Orientation.VERTICAL,
+            style_class: 'o2-agent-summary',
+            x_expand: true,
+        });
+        const headRow = new St.BoxLayout({
+            style_class: 'o2-agent-summary-head',
+            x_expand: true,
+        });
+        const titleLabel = new St.Label({
+            text: '02 Agent & Indexer',
+            style_class: 'o2-agent-summary-title',
+            x_expand: true,
+            y_align: Clutter.ActorAlign.CENTER,
+        });
+        this._phasePill = new St.Label({
+            text: 'idle',
+            style_class: 'o2-agent-phase-pill',
+            y_align: Clutter.ActorAlign.CENTER,
+        });
+        headRow.add_child(titleLabel);
+        headRow.add_child(this._phasePill);
+        summaryBox.add_child(headRow);
+
+        this._reposMetaLabel = new St.Label({
+            text: 'Watched repositories: 0',
+            style_class: 'o2-agent-summary-meta',
+        });
+        this._pendingMetaLabel = new St.Label({
+            text: 'Pending approvals: 0',
+            style_class: 'o2-agent-summary-meta',
+        });
+        this._updatedMetaLabel = new St.Label({
+            text: 'Last refreshed: never',
+            style_class: 'o2-agent-summary-meta',
+        });
+        summaryBox.add_child(this._reposMetaLabel);
+        summaryBox.add_child(this._pendingMetaLabel);
+        summaryBox.add_child(this._updatedMetaLabel);
+        this._summaryItem.add_child(summaryBox);
+        this._button.menu.addMenuItem(this._summaryItem);
+
+        if (PopupMenu.PopupSeparatorMenuItem)
+            this._button.menu.addMenuItem(new PopupMenu.PopupSeparatorMenuItem('Approvals'));
 
         this._approvalsSection = new PopupMenu.PopupMenuSection();
         this._button.menu.addMenuItem(this._approvalsSection);
@@ -171,16 +294,23 @@ export default class AgentStatusExtension extends Extension {
         this._entryItem = new PopupMenu.PopupBaseMenuItem({ reactive: false });
         this._entry = new St.Entry({
             hint_text: 'Type the displayed args hash',
-            style_class: '02-agent-hash',
+            style_class: '02-agent-hash o2-agent-hash',
             can_focus: true,
         });
-        const box = new St.BoxLayout({ orientation: Clutter.Orientation.VERTICAL });
+        const box = new St.BoxLayout({ orientation: Clutter.Orientation.VERTICAL, x_expand: true });
         box.add_child(this._entry);
         this._entryItem.add_child(box);
         this._button.menu.addMenuItem(this._entryItem);
 
         this._allow = this._button.menu.addAction('Allow confirmed hash', () => this._decide('allow'));
         this._deny = this._button.menu.addAction('Deny confirmed hash', () => this._decide('deny'));
+
+        if (PopupMenu.PopupSeparatorMenuItem)
+            this._button.menu.addMenuItem(new PopupMenu.PopupSeparatorMenuItem());
+
+        this._button.menu.addAction('Refresh status', () => this._refresh());
+        this._button.menu.addAction('Open 02 dashboard', () => this._openDashboard());
+        this._button.menu.addAction('Copy diagnostics', () => this._copyDiagnostics());
         this._button.menu.addAction('Stop desktop automation', () => this._stopDesktop());
 
         if (this._settings && typeof this._settings.connect === 'function') {
@@ -188,9 +318,15 @@ export default class AgentStatusExtension extends Extension {
                 this._settings.connect('changed::poll-seconds', () => this._reschedulePoll()),
                 this._settings.connect('changed::notifications', () => this._refresh()),
             );
+            if (this._hasCompactKey()) {
+                this._settingsChangedIds.push(
+                    this._settings.connect('changed::compact-indicator', () => this._renderIndicator()),
+                );
+            }
         }
 
         Main.panel.addToStatusArea('02-agent-status', this._button);
+        this._renderIndicator();
         this._refresh();
         this._reschedulePoll();
     }
@@ -216,17 +352,79 @@ export default class AgentStatusExtension extends Extension {
             item.destroy();
         this._rows = [];
         this._approvalsSection = null;
+        this._summaryItem = null;
+        this._phasePill = null;
+        this._reposMetaLabel = null;
+        this._pendingMetaLabel = null;
+        this._updatedMetaLabel = null;
         this._entryItem = null;
         this._allow = null;
         this._deny = null;
         this._button?.destroy();
         this._button = null;
+        this._pill = null;
+        this._badgeLabel = null;
+        this._dot = null;
+        this._pendingLabel = null;
         this._label = null;
         this._entry = null;
         this._status = EMPTY;
         this._seenPhase = null;
         this._seenIds = null;
+        this._lastRefreshed = 'never';
         this._settings = null;
+    }
+
+    _hasCompactKey() {
+        try {
+            const schema = this._settings?.settings_schema;
+            if (schema && typeof schema.has_key === 'function')
+                return schema.has_key('compact-indicator');
+            return Boolean(this._settings && typeof this._settings.get_boolean === 'function');
+        } catch (_error) {
+            return false;
+        }
+    }
+
+    _isCompact() {
+        if (!this._settings || !this._hasCompactKey())
+            return true;
+        try {
+            return this._settings.get_boolean('compact-indicator');
+        } catch (_error) {
+            return true;
+        }
+    }
+
+    _renderIndicator() {
+        if (!this._button)
+            return;
+        const formatted = formatStatusIndicator(this._status, this._isCompact());
+        this._button.accessible_name = formatted.accessibleName;
+
+        if (this._badgeLabel)
+            this._badgeLabel.visible = formatted.compact;
+        if (this._dot) {
+            this._dot.visible = formatted.compact;
+            this._dot.style_class = `o2-agent-dot ${formatted.dotClass}`;
+        }
+        if (this._pendingLabel) {
+            this._pendingLabel.set_text(formatted.pendingText);
+            this._pendingLabel.visible = formatted.compact && formatted.showPending;
+        }
+        if (this._label) {
+            const verbose = formatStatusIndicator(this._status, false);
+            this._label.set_text(verbose.label);
+            this._label.visible = !formatted.compact;
+        }
+
+        if (this._phasePill) {
+            this._phasePill.set_text(formatted.phase);
+            this._phasePill.style_class = `o2-agent-phase-pill o2-agent-phase-pill-${formatted.phaseKey}`;
+        }
+        this._reposMetaLabel?.set_text(`Watched repositories: ${formatted.watchedCount}`);
+        this._pendingMetaLabel?.set_text(`Pending approvals: ${formatted.pending} (${formatted.count} total)`);
+        this._updatedMetaLabel?.set_text(`Last refreshed: ${this._lastRefreshed}`);
     }
 
     _reschedulePoll() {
@@ -253,10 +451,12 @@ export default class AgentStatusExtension extends Extension {
             if (!this._button)
                 return;
             const phase = next.index_phase || 'idle';
-            const count = next.approvals.length;
-            const pending = pendingApprovalCount(next.approvals);
-            const badge = pending > 0 ? ` · [${pending} pending]` : '';
-            this._label?.set_text(`02 agent: ${phase} · ${next.watched_count} repos · ${count} approvals${badge}`);
+            try {
+                const now = GLib.DateTime?.new_now_local?.();
+                this._lastRefreshed = now ? now.format('%H:%M:%S') : 'updated';
+            } catch (_error) {
+                this._lastRefreshed = 'updated';
+            }
 
             if (this._seenPhase !== null && this._seenPhase !== phase)
                 this._notify(`Index phase is ${phase}`);
@@ -269,6 +469,7 @@ export default class AgentStatusExtension extends Extension {
             this._seenPhase = phase;
             this._seenIds = new Set(next.approvals.map(row => row.id).filter(Boolean));
             this._status = next;
+            this._renderIndicator();
             this._rebuildMenu(next.approvals);
         });
     }
@@ -282,12 +483,32 @@ export default class AgentStatusExtension extends Extension {
             const label = row.args_hash
                 ? `${row.command_id || row.id} · ${row.args_hash} · ${row.decision}`
                 : 'No stored approvals';
-            const item = new PopupMenu.PopupMenuItem(label);
+            const item = new PopupMenu.PopupMenuItem(label, { reactive: Boolean(row.args_hash) });
             if (this._approvalsSection)
                 this._approvalsSection.addMenuItem(item);
             else
                 this._button.menu.addMenuItem(item);
             this._rows.push(item);
+        }
+    }
+
+    _openDashboard() {
+        try {
+            Gio.Subprocess.new(['02', 'dashboard'], Gio.SubprocessFlags.NONE);
+            Gio.AppInfo.launch_default_for_uri('http://127.0.0.1:8732', null);
+        } catch (_error) {
+            Main.notify('02 agent', 'Could not launch 02 dashboard');
+        }
+    }
+
+    _copyDiagnostics() {
+        try {
+            const formatted = formatStatusIndicator(this._status, false);
+            const summary = `02-agent phase=${formatted.phase} repos=${formatted.watchedCount} approvals=${formatted.count} pending=${formatted.pending} updated=${this._lastRefreshed}`;
+            St.Clipboard.get_default().set_text(St.ClipboardType.CLIPBOARD, summary);
+            Main.notify('02 agent', 'Copied diagnostics to clipboard');
+        } catch (_error) {
+            Main.notify('02 agent', 'Could not copy diagnostics');
         }
     }
 

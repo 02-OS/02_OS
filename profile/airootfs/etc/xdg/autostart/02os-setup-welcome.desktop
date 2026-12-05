@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=02 Setup Welcome
+Comment=Try or install 02_OS from the live session
+Exec=/usr/local/bin/02os-setup --autostart --welcome
+Icon=02os-logo
+Terminal=false
+Categories=System;
+OnlyShowIn=GNOME;
+X-GNOME-Autostart-enabled=true
+NoDisplay=true

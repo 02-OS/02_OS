@@ -2,8 +2,14 @@
 Type=Application
 Name=Install 02_OS
 Comment=Install 02_OS to this computer
-Exec=kgx -T "Install 02_OS" -e 02os-install
-Icon=system-software-install
+Exec=/usr/local/bin/02os-setup --install
+Icon=02os-install
 Terminal=false
 Categories=System;Settings;
 StartupNotify=true
+StartupWMClass=xyz.o2os.Setup
+Actions=Terminal;
+
+[Desktop Action Terminal]
+Name=Install 02_OS (Terminal)
+Exec=kgx -T "Install 02_OS" -e 02os-install

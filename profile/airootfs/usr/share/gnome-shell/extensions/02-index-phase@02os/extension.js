@@ -7,6 +7,7 @@ import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js';
 import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
 
 const PHASES = new Set(['idle', 'indexing', 'complete', 'stale']);
+const AGENT_SCHEMA_ID = 'org.gnome.shell.extensions.02-agent-status';
 
 export function phaseFromText(text) {
     const line = `${text ?? ''}`.split('\n')[0].trim();
@@ -19,15 +20,44 @@ function phasePath() {
     return GLib.build_filenamev([data, '02-agent', 'index-phase']);
 }
 
+function lookupAgentStatusSettings(extDir) {
+    try {
+        const defaultSource = Gio.SettingsSchemaSource?.get_default?.();
+        let schema = defaultSource?.lookup?.(AGENT_SCHEMA_ID, true) ?? null;
+        if (!schema && extDir && typeof Gio.SettingsSchemaSource?.new_from_directory === 'function') {
+            const parent = extDir.get_parent?.();
+            const siblingPath = parent
+                ? GLib.build_filenamev([parent.get_path(), '02-agent-status@02os', 'schemas'])
+                : null;
+            if (siblingPath && GLib.file_test?.(siblingPath, GLib.FileTest.IS_DIR)) {
+                const siblingSource = Gio.SettingsSchemaSource.new_from_directory(
+                    siblingPath,
+                    defaultSource,
+                    false,
+                );
+                schema = siblingSource?.lookup?.(AGENT_SCHEMA_ID, true) ?? null;
+            }
+        }
+        if (schema && typeof schema.has_key === 'function' && schema.has_key('compact-indicator'))
+            return Gio.Settings.new_full(schema, null, null);
+    } catch (_error) {
+        return null;
+    }
+    return null;
+}
+
 export default class IndexPhaseExtension extends Extension {
     enable() {
         this._cancellable = new Gio.Cancellable();
         this._lastUpdated = 'never';
         this._currentPhase = 'idle';
+        this._agentSettings = null;
+        this._agentCompactId = 0;
+
         this._button = new PanelMenu.Button(0.0, '02 index phase', false);
         this._label = new St.Label({
             text: '02 index: idle',
-            style_class: '02-index-phase',
+            style_class: '02-index-phase o2-index-phase',
         });
         this._button.add_child(this._label);
 
@@ -38,6 +68,14 @@ export default class IndexPhaseExtension extends Extension {
         this._button.menu.addAction('Refresh index status', () => this._refresh());
         this._button.menu.addAction('Open 02 dashboard', () => this._openDashboard());
         this._button.menu.addAction('Copy index diagnostics', () => this._copyDiagnostics());
+
+        this._agentSettings = lookupAgentStatusSettings(this.dir);
+        if (this._agentSettings && typeof this._agentSettings.connect === 'function') {
+            this._agentCompactId = this._agentSettings.connect(
+                'changed::compact-indicator',
+                () => this._syncCompactVisibility(),
+            );
+        }
 
         this._monitor = null;
         try {
@@ -51,6 +89,7 @@ export default class IndexPhaseExtension extends Extension {
         }
 
         Main.panel.addToStatusArea('02-index-phase', this._button);
+        this._syncCompactVisibility();
         this._refresh();
         this._timeout = GLib.timeout_add_seconds(GLib.PRIORITY_DEFAULT, 15, () => {
             this._refresh();
@@ -67,6 +106,14 @@ export default class IndexPhaseExtension extends Extension {
             this._cancellable.cancel();
             this._cancellable = null;
         }
+        if (this._agentSettings) {
+            try {
+                if (this._agentCompactId)
+                    this._agentSettings.disconnect(this._agentCompactId);
+            } catch (_error) {}
+            this._agentSettings = null;
+            this._agentCompactId = 0;
+        }
         if (this._monitor) {
             try {
                 if (this._monitorId)
@@ -80,6 +127,23 @@ export default class IndexPhaseExtension extends Extension {
         this._button?.destroy();
         this._button = null;
         this._label = null;
+    }
+
+    _syncCompactVisibility() {
+        if (!this._button)
+            return;
+        if (!this._agentSettings) {
+            this._button.visible = true;
+            return;
+        }
+        try {
+            const compact = this._agentSettings.get_boolean('compact-indicator');
+            this._button.visible = !compact;
+            if (this._button.container)
+                this._button.container.visible = !compact;
+        } catch (_error) {
+            this._button.visible = true;
+        }
     }
 
     _applyPhaseText(text) {

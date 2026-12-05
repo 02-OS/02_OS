@@ -1,0 +1,816 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-only
+"""Privileged root helper for 02 Setup, invoked via pkexec (live ISO only).
+
+Communicates strictly using newline-delimited JSON on stdin/stdout.
+Re-validates every plan against a fresh root-level disk probe before touching
+any block device, writes credentials strictly under a 0700 directory (0600 files),
+scrubs and unlinks `creds.json` on exit, and redacts all emitted and saved logs.
+"""
+
+from __future__ import annotations
+
+import argparse
+import importlib
+import json
+import os
+from pathlib import Path
+import re
+import secrets
+import shutil
+import subprocess
+import sys
+import tempfile
+from typing import Any
+
+# Hardcoded system paths for root execution (never allow env hijacking under pkexec).
+SYSTEM_LIB_DIR = Path("/usr/local/lib/02os-setup")
+SYSTEM_RUN_ROOT = Path("/run/02os-setup")
+SYSTEM_INSTALL_BIN = "/usr/local/bin/02os-install"
+SYSTEM_CHECK_DESKTOP_BIN = "/usr/local/bin/02os-check-desktop"
+SYSTEM_ARCHINSTALL_BIN = "archinstall"
+SYSTEM_ARCHINSTALL_PLUGIN = "/usr/local/share/02os/archinstall_plugin.py"
+SYSTEM_BOOT_LOADER_BIN = "/usr/local/bin/02os-configure-boot-loader"
+SYSTEM_ARCHINSTALL_LOG = Path("/var/log/archinstall/install.log")
+SYSTEM_LAST_LOG = Path("/tmp/02os-setup-last.log")
+TARGET_MOUNT = Path("/mnt")
+
+# Live-only artifacts that must NEVER exist inside the installed system.
+FORBIDDEN_TARGET_PATHS = (
+    "usr/local/bin/02os-setup",
+    "usr/local/libexec/02os-setup-helper",
+    "usr/local/bin/02os-install",
+    "usr/share/applications/02os-install.desktop",
+    "etc/xdg/autostart/02os-setup-welcome.desktop",
+)
+
+
+def _resolve_lib_dir() -> Path:
+    if os.geteuid() != 0:
+        local = Path(__file__).resolve().parents[1] / "lib" / "02os-setup"
+        if (local / "backend").is_dir():
+            return local
+    return SYSTEM_LIB_DIR
+
+
+sys.path.insert(0, str(_resolve_lib_dir()))
+
+from backend.disks import HostProbe, PartitionInfo, build_simulated_host_probe, probe_host  # noqa: E402
+from backend.ipc import (  # noqa: E402
+    ProtocolError,
+    decode_request,
+    emit_event,
+    make_log_event,
+    make_result_event,
+    make_stage_event,
+)
+from backend.plan import (  # noqa: E402
+    InstallPlan,
+    build_archinstall_files,
+    validate_plan,
+)
+from backend.redactor import SecretRedactor  # noqa: E402
+from backend.resize import (  # noqa: E402
+    MIN_ROOT_BYTES,
+    execute_shrink,
+    find_post_shrink_free_space,
+    preflight_shrink,
+)
+
+# Output markers emitted by archinstall 4.5 + 02os archinstall_plugin.py
+_STAGE_KEYWORDS: tuple[tuple[str, int, str, tuple[str, ...]], ...] = (
+    (
+        "prepare",
+        12,
+        "Formatting and mounting target partitions...",
+        ("partitioning", "formatting", "creating filesystem", "mounting", "encrypting", "cryptsetup"),
+    ),
+    (
+        "base",
+        24,
+        "Installing base Linux system and kernel...",
+        ("pacstrap", "minimal installation", "installing packages: ['base'", "installing linux", "signed-packages"),
+    ),
+    (
+        "desktop",
+        52,
+        "Installing GNOME desktop, themes, and 02_OS apps...",
+        ("profile", "gnome", "gdm", "installed-packages", "02os-install-browsers", "02os-provision", "pipewire"),
+    ),
+    (
+        "bootloader",
+        78,
+        "Configuring bootloader, Plymouth splash, and initramfs...",
+        ("add_bootloader", "adding bootloader", "bootctl install", "grub-install", "02os-configure-boot-loader"),
+    ),
+    (
+        "verify",
+        90,
+        "Generating fstab and verifying desktop contract...",
+        ("genfstab", "02os-check-desktop", "02os-check-runtime", "02os-check-installed-session", "installation completed"),
+    ),
+)
+
+_STAGE_RANK = {
+    "prepare": 0,
+    "base": 1,
+    "desktop": 2,
+    "bootloader": 3,
+    "verify": 4,
+    "complete": 5,
+}
+
+
+def _runtime_paths() -> dict[str, Any]:
+    """Return tool paths; env overrides are accepted ONLY when unprivileged (unit tests)."""
+    if os.geteuid() == 0:
+        return {
+            "run_root": SYSTEM_RUN_ROOT,
+            "install_bin": SYSTEM_INSTALL_BIN,
+            "check_desktop_bin": SYSTEM_CHECK_DESKTOP_BIN,
+            "archinstall_bin": SYSTEM_ARCHINSTALL_BIN,
+            "plugin": SYSTEM_ARCHINSTALL_PLUGIN,
+            "boot_loader_bin": SYSTEM_BOOT_LOADER_BIN,
+            "archinstall_log": SYSTEM_ARCHINSTALL_LOG,
+            "last_log": SYSTEM_LAST_LOG,
+            "target_mount": TARGET_MOUNT,
+            "fake_probe": False,
+        }
+    return {
+        "run_root": Path(os.environ.get("O2OS_TEST_RUN_ROOT", tempfile.gettempdir())) / "02os-setup-runs",
+        "install_bin": os.environ.get("O2OS_TEST_INSTALL_BIN", SYSTEM_INSTALL_BIN),
+        "check_desktop_bin": os.environ.get("O2OS_TEST_CHECK_DESKTOP_BIN", SYSTEM_CHECK_DESKTOP_BIN),
+        "archinstall_bin": os.environ.get("O2OS_TEST_ARCHINSTALL_BIN", SYSTEM_ARCHINSTALL_BIN),
+        "plugin": os.environ.get("O2OS_TEST_PLUGIN", SYSTEM_ARCHINSTALL_PLUGIN),
+        "boot_loader_bin": os.environ.get("O2OS_TEST_BOOT_LOADER_BIN", SYSTEM_BOOT_LOADER_BIN),
+        "archinstall_log": Path(os.environ.get("O2OS_TEST_ARCHINSTALL_LOG", str(SYSTEM_ARCHINSTALL_LOG))),
+        "last_log": Path(os.environ.get("O2OS_TEST_LAST_LOG", str(SYSTEM_LAST_LOG))),
+        "target_mount": Path(os.environ.get("O2OS_TEST_TARGET_MOUNT", str(TARGET_MOUNT))),
+        "fake_probe": os.environ.get("O2OS_TEST_FAKE_PROBE") == "1",
+    }
+
+
+def _scrub_and_unlink(path: Path) -> None:
+    """Overwrite *path* with zero bytes, fsync, and unlink it."""
+    try:
+        if path.is_symlink():
+            path.unlink()
+            return
+        if not path.is_file():
+            return
+        size = path.stat().st_size
+        if size > 0:
+            with path.open("r+b") as handle:
+                handle.seek(0)
+                remaining = size
+                chunk = b"\x00" * min(size, 65536)
+                while remaining > 0:
+                    n = min(remaining, len(chunk))
+                    handle.write(chunk[:n])
+                    remaining -= n
+                handle.flush()
+                os.fsync(handle.fileno())
+        path.unlink()
+    except OSError:
+        try:
+            path.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
+def _write_secure_json(path: Path, data: dict[str, Any]) -> None:
+    """Write JSON atomically with mode 0600."""
+    fd = os.open(str(path), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    try:
+        os.chmod(fd, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            json.dump(data, handle, indent=2, ensure_ascii=False)
+            handle.write("\n")
+            handle.flush()
+            os.fsync(handle.fileno())
+    except BaseException:
+        _scrub_and_unlink(path)
+        raise
+
+
+def adapt_config_for_installed_archinstall(
+    config: dict[str, Any],
+    emit_log_fn,
+) -> dict[str, Any]:
+    """Introspect installed `archinstall` models if available and adapt schema cleanly.
+
+    For archinstall 4.5:
+      - `disk_encryption` lives inside `disk_config["disk_encryption"]`.
+      - Preserved/shared ESP partitions use `status: "existing"` (`ModificationStatus.EXIST`).
+    """
+    try:
+        mod = importlib.import_module("archinstall.lib.models.device")
+    except Exception:
+        return config
+
+    disk_cfg = config.get("disk_config")
+    if isinstance(disk_cfg, dict) and "disk_encryption" in disk_cfg:
+        dlc = getattr(mod, "DiskLayoutConfiguration", None)
+        if dlc is not None:
+            fields = getattr(dlc, "__dataclass_fields__", {}) or {}
+            if fields and "disk_encryption" not in fields:
+                emit_log_fn(
+                    "Detected archinstall build with top-level disk_encryption; relocating field.",
+                    "stdout",
+                )
+                config["disk_encryption"] = disk_cfg.pop("disk_encryption")
+
+    mod_status = getattr(mod, "ModificationStatus", None)
+    if mod_status is not None:
+        exist_enum = getattr(mod_status, "EXIST", None) or getattr(mod_status, "Exist", None)
+        exist_val = getattr(exist_enum, "value", None)
+        if isinstance(exist_val, str) and exist_val != "existing" and isinstance(disk_cfg, dict):
+            for dev_mod in disk_cfg.get("device_modifications", []):
+                for part in dev_mod.get("partitions", []):
+                    if part.get("status") == "existing":
+                        part["status"] = exist_val
+    return config
+
+
+class _RunLogger:
+    """Buffers redacted log lines and emits IPC log events."""
+
+    def __init__(self, redactor: SecretRedactor, last_log_path: Path) -> None:
+        self._redactor = redactor
+        self._last_log_path = last_log_path
+        self._lines: list[str] = []
+
+    def log(self, line: str, stream: str = "stdout") -> None:
+        safe = self._redactor.redact(str(line).rstrip("\r\n"))
+        self._lines.append(f"[{stream}] {safe}")
+        emit_event(make_log_event(safe, stream=stream))
+
+    def save(self) -> str | None:
+        """Persist strictly redacted logs to `/tmp/02os-setup-last.log`."""
+        try:
+            self._last_log_path.parent.mkdir(parents=True, exist_ok=True)
+            fd, tmp_name = tempfile.mkstemp(
+                prefix=".02os-setup-log.",
+                dir=str(self._last_log_path.parent),
+            )
+            try:
+                content = "\n".join(self._lines) + ("\n" if self._lines else "")
+                # Second-pass defense-in-depth redaction right before persisting.
+                content = self._redactor.redact(content)
+                with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                    handle.write(content)
+                    handle.flush()
+                    os.fsync(handle.fileno())
+                os.chmod(tmp_name, 0o644)
+                os.replace(tmp_name, self._last_log_path)
+            except BaseException:
+                try:
+                    os.unlink(tmp_name)
+                except OSError:
+                    pass
+                raise
+            return str(self._last_log_path)
+        except OSError:
+            return None
+
+
+def _get_live_probe(paths: dict[str, Any]) -> HostProbe:
+    if paths["fake_probe"]:
+        return build_simulated_host_probe()
+    return probe_host(inspect_filesystems=True)
+
+
+def _deactivate_target_mounts_and_swaps(
+    target_disk: str,
+    host_probe: HostProbe,
+    logger: _RunLogger,
+) -> None:
+    """Safely unmount non-system mounts and disable active swaps on *target_disk*."""
+    disk = host_probe.find_disk(target_disk)
+    if disk is None:
+        return
+    for part in disk.partitions:
+        if part.is_live:
+            raise RuntimeError(f"Refusing to touch live partition {part.dev_path}")
+        if part.is_swap and shutil.which("swapoff"):
+            proc = subprocess.run(["swapoff", part.dev_path], capture_output=True, text=True, check=False, timeout=20)
+            if proc.returncode == 0:
+                logger.log(f"Disabled swap on {part.dev_path}.")
+        for mp in reversed(part.mountpoints):
+            if mp in ("/", "/boot", "/efi") or mp.startswith("/run/archiso"):
+                raise RuntimeError(f"Refusing to unmount protected system mount {mp} on {part.dev_path}")
+            logger.log(f"Unmounting {part.dev_path} from {mp}...")
+            proc = subprocess.run(["umount", mp], capture_output=True, text=True, check=False, timeout=30)
+            if proc.returncode != 0:
+                raise RuntimeError(f"Could not unmount {mp}: {proc.stderr.strip()}")
+
+
+def _configure_keyboard_variant(target: Path, layout: str, variant: str, logger: _RunLogger) -> None:
+    """Persist keyboard layout and optional variant in vconsole.conf and GNOME dconf defaults."""
+    if not variant:
+        return
+    vconsole = target / "etc/vconsole.conf"
+    try:
+        lines = vconsole.read_text(encoding="utf-8", errors="replace").splitlines() if vconsole.is_file() else []
+        filtered = [ln for ln in lines if not ln.lstrip().startswith(("XKBLAYOUT=", "XKBVARIANT="))]
+        filtered.append(f"XKBLAYOUT={layout}")
+        filtered.append(f"XKBVARIANT={variant}")
+        vconsole.write_text("\n".join(filtered) + "\n", encoding="utf-8")
+        logger.log(f"Updated {vconsole} with XKB layout={layout}, variant={variant}.")
+    except OSError as exc:
+        logger.log(f"Warning: could not update vconsole.conf: {exc}", "stderr")
+
+    local_d = target / "etc/dconf/db/local.d"
+    if local_d.is_dir():
+        source_val = f"{layout}+{variant}"
+        dropin = local_d / "20-02os-keyboard"
+        try:
+            dropin.write_text(
+                "[org/gnome/desktop/input-sources]\n"
+                f"sources=[('xkb', '{source_val}')]\n",
+                encoding="utf-8",
+            )
+            if shutil.which("arch-chroot"):
+                subprocess.run(
+                    ["arch-chroot", str(target), "dconf", "update"],
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                    timeout=30,
+                )
+            logger.log(f"Configured GNOME keyboard source '{source_val}'.")
+        except OSError as exc:
+            logger.log(f"Warning: could not write GNOME keyboard defaults: {exc}", "stderr")
+
+
+def _configure_grub_timeout(target: Path, timeout: int, logger: _RunLogger) -> None:
+    """Update GRUB_TIMEOUT in /mnt/etc/default/grub when booting BIOS with dual-boot."""
+    grub_default = target / "etc/default/grub"
+    if not grub_default.is_file() or grub_default.is_symlink():
+        return
+    try:
+        lines = grub_default.read_text(encoding="utf-8", errors="replace").splitlines()
+        out = []
+        saw = False
+        for ln in lines:
+            if re.match(r"^\s*GRUB_TIMEOUT=", ln):
+                if not saw:
+                    out.append(f"GRUB_TIMEOUT={timeout}")
+                    saw = True
+                continue
+            out.append(ln)
+        if not saw:
+            out.append(f"GRUB_TIMEOUT={timeout}")
+        grub_default.write_text("\n".join(out) + "\n", encoding="utf-8")
+        if shutil.which("arch-chroot") and (target / "boot/grub/grub.cfg").is_file():
+            subprocess.run(
+                ["arch-chroot", str(target), "grub-mkconfig", "-o", "/boot/grub/grub.cfg"],
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=60,
+            )
+        logger.log(f"Updated GRUB timeout to {timeout}s.")
+    except OSError as exc:
+        logger.log(f"Warning: could not update GRUB timeout: {exc}", "stderr")
+
+
+def _assert_no_live_artifacts(target: Path) -> list[str]:
+    present: list[str] = []
+    for rel in FORBIDDEN_TARGET_PATHS:
+        candidate = target / rel
+        if candidate.exists() or candidate.is_symlink():
+            present.append(str(candidate))
+    return present
+
+
+def _advance_stage_from_line(
+    line: str,
+    current_stage: str,
+    current_pct: int,
+) -> tuple[str, int, str | None]:
+    lower = line.lower()
+    for stage, base_pct, msg, keywords in _STAGE_KEYWORDS:
+        if any(kw in lower for kw in keywords):
+            if _STAGE_RANK[stage] > _STAGE_RANK[current_stage]:
+                return stage, max(current_pct, base_pct), msg
+    # Smooth fractional progress ceiling per stage.
+    ceilings = {
+        "prepare": 16,
+        "base": 48,
+        "desktop": 75,
+        "bootloader": 88,
+        "verify": 95,
+    }
+    ceiling = ceilings.get(current_stage, 95)
+    if current_pct < ceiling:
+        return current_stage, current_pct + 1, None
+    return current_stage, current_pct, None
+
+
+def _run_install_or_dry_run(
+    payload: dict[str, Any],
+    *,
+    dry_run: bool,
+    paths: dict[str, Any],
+) -> dict[str, Any]:
+    plan_dict = payload.get("plan")
+    if not isinstance(plan_dict, dict):
+        return make_result_event(False, error="Missing 'plan' object in request payload.")
+
+    plan = InstallPlan.from_dict(plan_dict)
+    redactor = SecretRedactor([plan.password, plan.luks_passphrase])
+    logger = _RunLogger(redactor, paths["last_log"])
+
+    if not dry_run and os.geteuid() != 0:
+        return make_result_event(False, error="Real installation requires root privileges (pkexec).")
+
+    emit_event(make_stage_event("prepare", 3, "Re-validating installation plan against live disks..."))
+    live_probe = _get_live_probe(paths)
+    # Never trust client-supplied firmware flag when running on real hardware.
+    if not live_probe.is_simulated:
+        plan.firmware = live_probe.firmware
+        disk = live_probe.find_disk(plan.target_disk)
+        if disk is not None:
+            plan.target_disk_size_bytes = disk.size_bytes
+            plan.sector_size = disk.sector_size
+            plan.existing_os_detected = bool(disk.detected_oses)
+
+    issues = validate_plan(plan, live_probe)
+    errors = [i for i in issues if i.severity == "error"]
+    if errors:
+        msg = "; ".join(e.message for e in errors)
+        logger.log(f"Plan validation failed: {msg}", "stderr")
+        log_path = logger.save()
+        return make_result_event(
+            False,
+            data={"issues": [i.to_dict() for i in issues], "log_path": log_path},
+            error=msg,
+        )
+
+    for w in issues:
+        if w.severity == "warning":
+            logger.log(f"Advisory: {w.message}", "stdout")
+
+    run_root: Path = paths["run_root"]
+    run_root.mkdir(parents=True, exist_ok=True, mode=0o700)
+    os.chmod(run_root, 0o700)
+    run_dir = run_root / f"run-{secrets.token_hex(8)}"
+    run_dir.mkdir(mode=0o700)
+    os.chmod(run_dir, 0o700)
+    config_path = run_dir / "config.json"
+    creds_path = run_dir / "creds.json"
+
+    try:
+        if not dry_run:
+            emit_event(make_stage_event("prepare", 6, "Checking live desktop installer contract..."))
+            check_bin = paths["check_desktop_bin"]
+            if Path(check_bin).is_file() or shutil.which(check_bin):
+                cproc = subprocess.run(
+                    [check_bin, "--installer"],
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                    timeout=30,
+                )
+                if cproc.stdout:
+                    for ln in cproc.stdout.splitlines():
+                        logger.log(ln, "stdout")
+                if cproc.stderr:
+                    for ln in cproc.stderr.splitlines():
+                        logger.log(ln, "stderr")
+                if cproc.returncode != 0:
+                    raise RuntimeError(f"02os-check-desktop --installer failed (exit {cproc.returncode}).")
+
+            emit_event(make_stage_event("prepare", 8, "Preparing target disk mounts and swap..."))
+            _deactivate_target_mounts_and_swaps(plan.target_disk, live_probe, logger)
+
+            # Dual-boot shrink phase: shrink first, then re-read EXACT post-shrink free space
+            # via `parted -sm <disk> unit B print free` so created root NEVER overlaps by even 1 sector.
+            if plan.mode == "dual_boot" and not plan.use_free_space:
+                disk = live_probe.find_disk(plan.target_disk)
+                part = (
+                    next((p for p in disk.partitions if p.dev_path == plan.dual_boot_partition), None)
+                    if disk
+                    else None
+                )
+                if part is None or plan.shrink_to_bytes is None:
+                    raise RuntimeError("Dual-boot shrink partition or target size missing.")
+                emit_event(
+                    make_stage_event(
+                        "prepare",
+                        10,
+                        f"Shrinking {part.dev_path} safely (non-destructive)...",
+                    )
+                )
+                est_start, est_freed = execute_shrink(part, plan.shrink_to_bytes, logger.log)
+                actual_gap = find_post_shrink_free_space(
+                    plan.target_disk,
+                    min_start_bytes=part.start_bytes + (plan.shrink_to_bytes // (1024**2)) * (1024**2),
+                    min_size_bytes=MIN_ROOT_BYTES,
+                )
+                if actual_gap is not None:
+                    free_start, free_size = actual_gap
+                    logger.log(
+                        f"Verified post-shrink free region via parted: "
+                        f"start={free_start}B size={free_size}B."
+                    )
+                else:
+                    free_start, free_size = est_start, est_freed
+                    logger.log(
+                        f"Using computed post-shrink free region: start={free_start}B size={free_size}B.",
+                        "stdout",
+                    )
+                plan.free_space_start_bytes = free_start
+                plan.free_space_size_bytes = free_size
+                # Refresh probe so ESP and disk geometry reflect the updated partition table.
+                live_probe = _get_live_probe(paths)
+
+        config_data, creds_data = build_archinstall_files(plan, host_probe=live_probe)
+        config_data = adapt_config_for_installed_archinstall(config_data, logger.log)
+
+        # Register generated password hash too so it never leaks into logs.
+        for user_entry in creds_data.get("users", []):
+            redactor.add(user_entry.get("enc_password"))
+
+        # Strict defense-in-depth invariant: shared ESP must NEVER be created or formatted in dual-boot/replace.
+        if plan.mode in ("dual_boot", "replace") and plan.firmware == "uefi":
+            target_disk_obj = live_probe.find_disk(plan.target_disk)
+            protected_esps = {p.dev_path for p in (target_disk_obj.esp_partitions if target_disk_obj else [])}
+            if plan.shared_esp_path:
+                protected_esps.add(plan.shared_esp_path)
+            for dev_mod in config_data["disk_config"]["device_modifications"]:
+                if dev_mod.get("wipe") is True:
+                    raise RuntimeError(f"Internal safety abort: wipe=true in {plan.mode} mode!")
+                for pmod in dev_mod.get("partitions", []):
+                    if pmod.get("dev_path") in protected_esps or (
+                        pmod.get("mountpoint") in ("/boot", "/efi") and protected_esps
+                    ):
+                        if pmod.get("status") != "existing":
+                            raise RuntimeError(
+                                f"Internal safety abort: shared ESP status was {pmod.get('status')!r}, expected 'existing'!"
+                            )
+                        if pmod.get("format") is True:
+                            raise RuntimeError("Internal safety abort: format=true on shared ESP!")
+
+        _write_secure_json(config_path, config_data)
+        _write_secure_json(creds_path, creds_data)
+
+        env = os.environ.copy()
+        if plan.install_developer_tools:
+            env["O2OS_DEVELOPER"] = "1"
+        else:
+            env.pop("O2OS_DEVELOPER", None)
+
+        if dry_run:
+            emit_event(make_stage_event("verify", 60, "Running archinstall dry-run validation..."))
+            install_bin = paths["install_bin"]
+            if Path(install_bin).is_file() or shutil.which(install_bin):
+                cmd = [
+                    install_bin,
+                    "--silent",
+                    "--config",
+                    str(config_path),
+                    "--creds",
+                    str(creds_path),
+                    "--dry-run",
+                ]
+                logger.log("Executing dry-run command: 02os-install --silent --config ... --creds ... --dry-run")
+                proc = subprocess.run(
+                    cmd,
+                    env=env,
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.STDOUT,
+                    text=True,
+                    check=False,
+                    timeout=180,
+                )
+                for ln in (proc.stdout or "").splitlines():
+                    logger.log(ln, "stdout")
+                if proc.returncode != 0:
+                    raise RuntimeError(f"Dry-run failed with exit code {proc.returncode}.")
+            else:
+                logger.log("02os-install not present in this environment; completed schema-only dry-run validation.")
+
+            log_path = logger.save()
+            emit_event(make_stage_event("complete", 100, "Dry-run validation completed without touching disks."))
+            return make_result_event(
+                True,
+                data={
+                    "dry_run": True,
+                    "config": redactor.redact_dict(config_data),
+                    "bootloader_timeout": plan.resolved_bootloader_timeout(),
+                    "log_path": log_path,
+                },
+            )
+
+        # Real installation execution
+        emit_event(make_stage_event("base", 18, "Starting archinstall 4.5 with 02_OS plugin..."))
+        cmd = [
+            paths["archinstall_bin"],
+            "--plugin",
+            paths["plugin"],
+            "--skip-version-check",
+            "--silent",
+            "--config",
+            str(config_path),
+            "--creds",
+            str(creds_path),
+        ]
+        logger.log(
+            f"Launching archinstall for {plan.target_disk} (mode={plan.mode}, fs={plan.filesystem}, "
+            f"luks={plan.encrypt_luks}, developer={plan.install_developer_tools})."
+        )
+        proc = subprocess.Popen(
+            cmd,
+            env=env,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            bufsize=1,
+        )
+        cur_stage = "base"
+        cur_pct = 18
+        line_counter = 0
+        assert proc.stdout is not None
+        for raw_line in proc.stdout:
+            clean_line = raw_line.rstrip("\r\n")
+            logger.log(clean_line, "stdout")
+            line_counter += 1
+            next_stage, next_pct, stage_msg = _advance_stage_from_line(clean_line, cur_stage, cur_pct)
+            if stage_msg is not None:
+                cur_stage = next_stage
+                cur_pct = next_pct
+                emit_event(make_stage_event(cur_stage, cur_pct, stage_msg))
+            elif next_pct != cur_pct and (line_counter % 18 == 0):
+                cur_pct = next_pct
+                emit_event(make_stage_event(cur_stage, cur_pct, f"Installing ({cur_stage})..."))
+
+        rc = proc.wait()
+        if rc != 0:
+            raise RuntimeError(f"archinstall exited with code {rc}.")
+
+        # Post-install hooks on /mnt
+        emit_event(make_stage_event("verify", 92, "Applying post-install configuration on /mnt..."))
+        target: Path = paths["target_mount"]
+
+        if plan.full_name.strip() and shutil.which("arch-chroot"):
+            safe_gecos = plan.full_name.strip().replace(":", " ").replace(",", " ")
+            gproc = subprocess.run(
+                ["arch-chroot", str(target), "usermod", "-c", safe_gecos, "--", plan.username],
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=30,
+            )
+            if gproc.returncode == 0:
+                logger.log(f"Set full name for account '{plan.username}'.")
+            else:
+                logger.log(f"Warning: usermod full name failed: {gproc.stderr.strip()}", "stderr")
+
+        _configure_keyboard_variant(target, plan.keyboard_layout, plan.keyboard_variant, logger)
+
+        timeout = plan.resolved_bootloader_timeout()
+        boot_bin = paths["boot_loader_bin"]
+        if plan.firmware == "uefi" and (Path(boot_bin).is_file() or shutil.which(boot_bin)):
+            # 02os-configure-boot-loader accepts `[--timeout VALUE] [ROOT]` (positional ROOT).
+            bproc = subprocess.run(
+                [boot_bin, "--timeout", str(timeout), str(target)],
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=30,
+            )
+            if bproc.stdout:
+                for ln in bproc.stdout.splitlines():
+                    logger.log(ln, "stdout")
+            if bproc.returncode != 0:
+                logger.log(
+                    f"Warning: 02os-configure-boot-loader returned {bproc.returncode}: {bproc.stderr.strip()}",
+                    "stderr",
+                )
+        elif plan.firmware == "bios" and timeout > 0:
+            _configure_grub_timeout(target, timeout, logger)
+
+        emit_event(make_stage_event("verify", 96, "Verifying installed target and install log..."))
+        leaked = _assert_no_live_artifacts(target)
+        if leaked:
+            raise RuntimeError(
+                "Live-only installer artifacts were found in installed target: " + ", ".join(leaked)
+            )
+
+        arch_log: Path = paths["archinstall_log"]
+        if arch_log.is_file():
+            log_text = arch_log.read_text(encoding="utf-8", errors="replace")
+            if "Some required steps were not successfully installed/configured" in log_text:
+                raise RuntimeError("archinstall reported incomplete required steps in install.log.")
+            if "Installation completed without any errors." not in log_text:
+                raise RuntimeError("archinstall install.log missing completion marker.")
+            logger.log("Verified /var/log/archinstall/install.log completed without any errors.")
+        else:
+            logger.log("Warning: /var/log/archinstall/install.log was not present for verification.", "stderr")
+
+        log_path = logger.save()
+        emit_event(make_stage_event("complete", 100, "02_OS installation completed successfully!"))
+        return make_result_event(
+            True,
+            data={
+                "dry_run": False,
+                "target_disk": plan.target_disk,
+                "bootloader_timeout": timeout,
+                "log_path": log_path,
+            },
+        )
+    except Exception as exc:
+        safe_err = redactor.redact(str(exc))
+        logger.log(f"ERROR: {safe_err}", "stderr")
+        log_path = logger.save()
+        return make_result_event(False, data={"log_path": log_path}, error=safe_err)
+    finally:
+        _scrub_and_unlink(creds_path)
+        try:
+            config_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+        try:
+            run_dir.rmdir()
+        except OSError:
+            pass
+        redactor.clear()
+
+
+def _handle_command(command: str, payload: dict[str, Any], paths: dict[str, Any]) -> dict[str, Any]:
+    if command == "probe":
+        probe = _get_live_probe(paths)
+        return make_result_event(True, data=probe.to_dict())
+
+    if command == "preflight_resize":
+        dev_path = str(payload.get("dev_path", ""))
+        target_new_bytes = int(payload.get("target_new_bytes", 0))
+        probe = _get_live_probe(paths)
+        part: PartitionInfo | None = probe.find_partition(dev_path)
+        if part is None:
+            return make_result_event(False, error=f"Partition {dev_path!r} was not found.")
+        res = preflight_shrink(part, target_new_bytes)
+        return make_result_event(res.ok, data=res.to_dict(), error=res.error)
+
+    if command == "validate_plan":
+        plan_dict = payload.get("plan")
+        if not isinstance(plan_dict, dict):
+            return make_result_event(False, error="Missing 'plan' object.")
+        plan = InstallPlan.from_dict(plan_dict)
+        probe = _get_live_probe(paths)
+        issues = validate_plan(plan, probe)
+        ok = not any(i.severity == "error" for i in issues)
+        return make_result_event(
+            ok,
+            data={"issues": [i.to_dict() for i in issues]},
+            error="; ".join(i.message for i in issues if i.severity == "error"),
+        )
+
+    if command == "dry_run":
+        return _run_install_or_dry_run(payload, dry_run=True, paths=paths)
+
+    if command == "install":
+        return _run_install_or_dry_run(payload, dry_run=False, paths=paths)
+
+    return make_result_event(False, error=f"Unknown command: {command!r}")
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        prog="02os-setup-helper",
+        description="Privileged root backend for 02 Setup (line-JSON IPC over stdin/stdout).",
+    )
+    parser.add_argument(
+        "--mode",
+        choices=("ipc", "dry-run"),
+        default="ipc",
+        help="Run standard IPC request or force dry-run mode (never modifies disks).",
+    )
+    args = parser.parse_args(argv)
+    paths = _runtime_paths()
+
+    raw = sys.stdin.readline()
+    if not raw:
+        emit_event(make_result_event(False, error="No IPC command received on stdin."))
+        return 2
+
+    try:
+        command, payload = decode_request(raw)
+    except ProtocolError as exc:
+        emit_event(make_result_event(False, error=str(exc)))
+        return 2
+
+    if args.mode == "dry-run" and command == "install":
+        command = "dry_run"
+
+    result = _handle_command(command, payload, paths)
+    emit_event(result)
+    return 0 if result.get("ok") else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

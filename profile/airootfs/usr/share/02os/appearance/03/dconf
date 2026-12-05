@@ -11,13 +11,23 @@ unmaximize=@as []
 toggle-tiled-left=@as []
 toggle-tiled-right=@as []
 
+[org/gnome/shell/extensions/o2os-layout]
+layout-mode='left-rail'
+bar-style='frosted'
+
 [org/gnome/shell/extensions/dash-to-dock]
 dock-position='LEFT'
 dock-fixed=true
 extend-height=true
 autohide=false
+intellihide=false
 dash-max-icon-size=40
 always-center-icons=false
 running-indicator-style='DASHES'
-min-alpha=0.45
-max-alpha=0.92
+apply-custom-theme=false
+custom-background-color=true
+background-color='rgb(18,22,31)'
+customize-alphas=true
+background-opacity=0.84
+min-alpha=0.65
+max-alpha=0.90

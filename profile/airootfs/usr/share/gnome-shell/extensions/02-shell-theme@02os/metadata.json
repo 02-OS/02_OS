@@ -1,11 +1,9 @@
 {
   "uuid": "02-shell-theme@02os",
   "name": "02_OS Shell Theme",
-  "description": "Applies the selected 02_OS appearance shell stylesheet without requiring external user-theme.",
+  "description": "Applies the selected 02_OS appearance shell stylesheet with live reload and light/dark syncing.",
   "shell-version": [
-    "49",
-    "50",
     "51"
   ],
-  "version": 1
+  "version": 2
 }

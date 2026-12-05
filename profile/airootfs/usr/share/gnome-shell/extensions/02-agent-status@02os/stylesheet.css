@@ -1,7 +1,153 @@
-.02-agent-status {
-  padding: 0 6px;
+.o2-agent-pill {
+  padding: 2px 9px;
+  margin: 3px 2px;
+  border-radius: 999px;
+  background-color: rgba(255, 255, 255, 0.08);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  spacing: 6px;
+  transition-duration: 140ms;
 }
 
-.02-agent-hash {
+.panel-button:hover .o2-agent-pill,
+.panel-button:active .o2-agent-pill,
+.panel-button:checked .o2-agent-pill {
+  background-color: rgba(56, 189, 248, 0.18);
+  border-color: rgba(56, 189, 248, 0.48);
+}
+
+.o2os-light .o2-agent-pill {
+  background-color: rgba(15, 23, 42, 0.07);
+  border: 1px solid rgba(15, 23, 42, 0.14);
+}
+
+.o2os-light .panel-button:hover .o2-agent-pill,
+.o2os-light .panel-button:active .o2-agent-pill,
+.o2os-light .panel-button:checked .o2-agent-pill {
+  background-color: rgba(14, 165, 233, 0.16);
+  border-color: rgba(14, 165, 233, 0.45);
+}
+
+.o2-agent-badge {
+  font-weight: 800;
+  font-size: 0.92em;
+  min-width: 18px;
+}
+
+.o2-agent-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background-color: #94a3b8;
+}
+
+.o2-phase-idle {
+  background-color: #94a3b8;
+}
+
+.o2-phase-indexing {
+  background-color: #38bdf8;
+  box-shadow: 0 0 6px rgba(56, 189, 248, 0.65);
+}
+
+.o2-phase-complete {
+  background-color: #34d399;
+  box-shadow: 0 0 6px rgba(52, 211, 153, 0.55);
+}
+
+.o2-phase-stale {
+  background-color: #fbbf24;
+  box-shadow: 0 0 6px rgba(251, 191, 36, 0.55);
+}
+
+.o2-agent-pending {
+  font-size: 0.78em;
+  font-weight: 800;
+  color: #0b1120;
+  background-color: #fbbf24;
+  border-radius: 999px;
+  padding: 0 5px;
+}
+
+.o2-agent-verbose {
+  padding: 0 2px;
+  font-size: 0.92em;
+}
+
+.o2-agent-summary {
+  padding: 8px 12px 10px 12px;
+  margin: 2px 6px 4px 6px;
+  border-radius: 10px;
+  background-color: rgba(255, 255, 255, 0.05);
+  border: 1px solid rgba(255, 255, 255, 0.10);
+  spacing: 4px;
+  min-width: 280px;
+}
+
+.o2os-light .o2-agent-summary {
+  background-color: rgba(15, 23, 42, 0.04);
+  border: 1px solid rgba(15, 23, 42, 0.10);
+}
+
+.o2-agent-summary-head {
+  spacing: 8px;
+  margin-bottom: 4px;
+}
+
+.o2-agent-summary-title {
+  font-weight: 700;
+  font-size: 1.02em;
+}
+
+.o2-agent-phase-pill {
+  font-size: 0.8em;
+  font-weight: 700;
+  padding: 1px 8px;
+  border-radius: 999px;
+  background-color: rgba(148, 163, 184, 0.22);
+  color: #e2e8f0;
+}
+
+.o2os-light .o2-agent-phase-pill {
+  color: #0f172a;
+}
+
+.o2-agent-phase-pill-indexing {
+  background-color: rgba(56, 189, 248, 0.24);
+  color: #38bdf8;
+}
+
+.o2-agent-phase-pill-complete {
+  background-color: rgba(52, 211, 153, 0.22);
+  color: #34d399;
+}
+
+.o2-agent-phase-pill-stale {
+  background-color: rgba(251, 191, 36, 0.24);
+  color: #fbbf24;
+}
+
+.o2os-light .o2-agent-phase-pill-indexing {
+  color: #0284c7;
+}
+
+.o2os-light .o2-agent-phase-pill-complete {
+  color: #059669;
+}
+
+.o2os-light .o2-agent-phase-pill-stale {
+  color: #b45309;
+}
+
+.o2-agent-summary-meta {
+  font-size: 0.88em;
+  color: rgba(226, 232, 240, 0.78);
+}
+
+.o2os-light .o2-agent-summary-meta {
+  color: rgba(15, 23, 42, 0.72);
+}
+
+.o2-agent-hash {
   font-family: monospace;
+  min-width: 260px;
 }

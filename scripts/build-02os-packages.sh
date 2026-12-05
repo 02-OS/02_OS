@@ -51,12 +51,15 @@ if [[ ${selected[02os-agent-runtime]:-} || ${selected[02os-desktop]:-} || ${sele
     # Package inputs live in etc and usr. Exclude the live user's home and
     # all installer defaults, which are unrelated to the package builds.
     if [[ ${selected[02os-desktop]:-} ]]; then
-        paths+=(profile/airootfs/etc/{02os,dconf,skel/.config,sysctl.d,systemd/zram-generator.conf})
+        paths+=(profile/airootfs/etc/{02os,dconf,skel/.config,sysctl.d,systemd/zram-generator.conf,xdg/autostart/02os-oobe.desktop})
         paths+=(profile/airootfs/usr/lib/tmpfiles.d/02os-zero-portal.conf)
-        paths+=(profile/airootfs/usr/local/bin/{02os-apply-boot-splash,02os-check-installed-session})
+        paths+=(profile/airootfs/usr/local/bin/{02os-apply-boot-splash,02os-configure-boot-loader,02os-appearance,02os-oobe,02os-check-installed-session})
+        paths+=(profile/airootfs/usr/local/lib/02os-oobe)
+        paths+=(profile/airootfs/usr/share/applications/02os-appearance.desktop)
+        paths+=(profile/airootfs/usr/share/glib-2.0/schemas/org.gnome.shell.extensions.{02-agent-status,o2os-layout,o2os-snap}.gschema.xml)
         paths+=(profile/airootfs/usr/share/libalpm/hooks/{50-02os-boot-splash.hook,95-02os-boot-splash-new-kernel.hook})
         paths+=(profile/airootfs/usr/share/{02os/boot-splash.bmp,02os/appearance,backgrounds/02os,gnome-background-properties/02os.xml,gnome-control-center/keybindings,gnome-shell/theme/02os,icons/02-OS,icons/hicolor/scalable/apps/02os-logo.svg,pixmaps/02os-logo.svg,plymouth/themes/02-zero-portal})
-        paths+=(profile/airootfs/usr/share/gnome-shell/extensions/{02-zero-portal,02-index-phase,02-agent-status,02-shell-theme}@02os)
+        paths+=(profile/airootfs/usr/share/gnome-shell/extensions/{02-zero-portal,02-index-phase,02-agent-status,02-shell-theme,02-panel-layout,02-snap-layout}@02os)
     fi
     if [[ ${selected[02os-agent-runtime]:-} ]]; then
         paths+=(components/02-agent)

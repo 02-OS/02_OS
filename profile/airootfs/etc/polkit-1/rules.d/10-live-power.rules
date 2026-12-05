@@ -8,6 +8,7 @@ polkit.addRule(function(action, subject) {
         action.id == "org.freedesktop.login1.suspend" ||
         action.id == "org.freedesktop.login1.suspend-multiple-sessions" ||
         action.id == "org.freedesktop.login1.hibernate" ||
+        action.id == "xyz.o2os.setup.install" ||
         action.id.indexOf("org.freedesktop.udisks2.") == 0 ||
         action.id.indexOf("org.freedesktop.NetworkManager.") == 0
     )) {

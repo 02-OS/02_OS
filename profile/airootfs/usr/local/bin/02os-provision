@@ -158,6 +158,8 @@ required=(
   usr/share/gnome-shell/extensions/02-index-phase@02os
   usr/share/gnome-shell/extensions/02-agent-status@02os
   usr/share/gnome-shell/extensions/02-shell-theme@02os
+  usr/share/gnome-shell/extensions/02-panel-layout@02os
+  usr/share/gnome-shell/extensions/02-snap-layout@02os
   usr/lib/tmpfiles.d/02os-zero-portal.conf
   usr/share/icons/02-OS
   usr/share/icons/hicolor/scalable/apps/02os-logo.svg
@@ -179,6 +181,9 @@ required=(
   usr/share/glib-2.0/schemas/org.gnome.shell.extensions.pop-shell.gschema.xml
   usr/share/glib-2.0/schemas/org.gnome.shell.extensions.flourish.gschema.xml
   usr/share/glib-2.0/schemas/org.gnome.shell.extensions.com.github.hermes83.compiz-windows-effect.gschema.xml
+  usr/share/glib-2.0/schemas/org.gnome.shell.extensions.02-agent-status.gschema.xml
+  usr/share/glib-2.0/schemas/org.gnome.shell.extensions.o2os-layout.gschema.xml
+  usr/share/glib-2.0/schemas/org.gnome.shell.extensions.o2os-snap.gschema.xml
   etc/dconf/db/local.d/00-02os
   etc/dconf/db/local.d/10-variant
   etc/02os/appearance
@@ -187,6 +192,9 @@ required=(
   usr/local/bin/02os-configure-boot-loader
   usr/local/bin/02os-appearance
   usr/share/applications/02os-appearance.desktop
+  usr/local/bin/02os-oobe
+  usr/local/lib/02os-oobe
+  etc/xdg/autostart/02os-oobe.desktop
   usr/local/bin/02os-check-installed-session
   usr/share/libalpm/hooks/50-02os-boot-splash.hook
   usr/share/libalpm/hooks/95-02os-boot-splash-new-kernel.hook
@@ -228,6 +236,10 @@ is_packaged_entry() {
     usr/share/02os/boot-splash.bmp|usr/local/bin/02os-apply-boot-splash|\
     usr/local/bin/02os-configure-boot-loader|usr/local/bin/02os-appearance|\
     usr/share/applications/02os-appearance.desktop|\
+    usr/local/bin/02os-oobe|usr/local/lib/02os-oobe|etc/xdg/autostart/02os-oobe.desktop|\
+    usr/share/glib-2.0/schemas/org.gnome.shell.extensions.02-agent-status.gschema.xml|\
+    usr/share/glib-2.0/schemas/org.gnome.shell.extensions.o2os-layout.gschema.xml|\
+    usr/share/glib-2.0/schemas/org.gnome.shell.extensions.o2os-snap.gschema.xml|\
     usr/local/bin/02os-check-installed-session|\
     usr/share/libalpm/hooks/50-02os-boot-splash.hook|\
     usr/share/libalpm/hooks/95-02os-boot-splash-new-kernel.hook|\
@@ -322,7 +334,7 @@ launcher_needs_missing_plugin() {
   exec_line="$(grep -E '^Exec=' -- "${src}" || true)"
   [[ -n "${exec_line}" ]] || return 1
   plugin_rel="usr/local/share/02os/archinstall_plugin.py"
-  if [[ "${exec_line}" != *"02os-install"* && "${exec_line}" != *"archinstall_plugin.py"* ]]; then
+  if [[ "${exec_line}" != *"02os-install"* && "${exec_line}" != *"02os-setup"* && "${exec_line}" != *"archinstall_plugin.py"* ]]; then
     return 1
   fi
   if [[ -e "${target_canon}/${plugin_rel}" || -L "${target_canon}/${plugin_rel}" ]]; then
@@ -429,7 +441,10 @@ done
 
 # Remove these exact project-owned live launchers from targets provisioned by
 # older images, while preserving unrelated applications and the source image.
-for rel in usr/local/bin/02os-install usr/share/applications/02os-install.desktop; do
+for rel in usr/local/bin/02os-install usr/share/applications/02os-install.desktop \
+           usr/local/bin/02os-setup usr/local/libexec/02os-setup-helper \
+           usr/share/polkit-1/actions/xyz.o2os.Setup.policy \
+           etc/xdg/autostart/02os-setup-welcome.desktop; do
   dest="${target_canon}/${rel}"
   assert_target_inside "${dest}"
   if [[ -d "${dest}" ]]; then

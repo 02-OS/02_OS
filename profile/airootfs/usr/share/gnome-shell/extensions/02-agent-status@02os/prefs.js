@@ -15,6 +15,12 @@ export default class AgentStatusPreferences extends ExtensionPreferences {
             description: 'Reads the local 02-agent status file. Nothing is sent off this machine.',
         });
 
+        const compact = new Adw.SwitchRow({
+            title: 'Compact 02 status pill',
+            subtitle: 'Show a compact 02 badge with a status dot instead of verbose bar text',
+        });
+        settings.bind('compact-indicator', compact, 'active', Gio.SettingsBindFlags.DEFAULT);
+
         const spin = new Gtk.SpinButton({
             adjustment: new Gtk.Adjustment({
                 lower: 5,
@@ -31,6 +37,7 @@ export default class AgentStatusPreferences extends ExtensionPreferences {
         const notifications = new Adw.SwitchRow({ title: 'Notifications' });
         settings.bind('notifications', notifications, 'active', Gio.SettingsBindFlags.DEFAULT);
 
+        group.add(compact);
         group.add(interval);
         group.add(notifications);
         page.add(group);

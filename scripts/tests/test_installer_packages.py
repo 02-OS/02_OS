@@ -279,10 +279,11 @@ class InstalledLauncherTests(unittest.TestCase):
     def test_live_image_keeps_the_installer(self):
         desktop = (OVERLAY / "usr/share/applications/02os-install.desktop").read_text()
         self.assertIn("Name=Install 02_OS", desktop)
-        self.assertIn("02os-install", desktop)
+        self.assertIn("02os-setup", desktop)
         self.assertIn("02os-install.desktop", DEFAULTS.read_text())
         self.assertTrue(PLUGIN.is_file())
         self.assertTrue((OVERLAY / "usr/local/bin/02os-install").is_file())
+        self.assertTrue((OVERLAY / "usr/local/bin/02os-setup").is_file())
 
     def test_installed_system_has_no_launcher_for_a_missing_plugin(self):
         with tempfile.TemporaryDirectory(prefix="02os-install-copy-") as tmp:
@@ -307,7 +308,7 @@ class InstalledLauncherTests(unittest.TestCase):
                     if not line.startswith("Exec="):
                         continue
                     references_plugin = (
-                        "archinstall_plugin.py" in line or "02os-install" in line
+                        "archinstall_plugin.py" in line or "02os-install" in line or "02os-setup" in line
                     )
                     if references_plugin:
                         self.fail(f"{desktop} Exec references a missing plugin: {line}")
@@ -392,6 +393,11 @@ class InstalledLauncherTests(unittest.TestCase):
             "usr/local/bin/02os-configure-boot-loader",
             "usr/local/bin/02os-appearance",
             "usr/share/applications/02os-appearance.desktop",
+            "usr/local/bin/02os-oobe",
+            "etc/xdg/autostart/02os-oobe.desktop",
+            "usr/share/glib-2.0/schemas/org.gnome.shell.extensions.02-agent-status.gschema.xml",
+            "usr/share/glib-2.0/schemas/org.gnome.shell.extensions.o2os-layout.gschema.xml",
+            "usr/share/glib-2.0/schemas/org.gnome.shell.extensions.o2os-snap.gschema.xml",
             "usr/local/bin/02os-check-installed-session",
             "usr/share/libalpm/hooks/50-02os-boot-splash.hook",
             "usr/share/libalpm/hooks/95-02os-boot-splash-new-kernel.hook",
@@ -402,6 +408,9 @@ class InstalledLauncherTests(unittest.TestCase):
             destination.write_bytes((OVERLAY / rel).read_bytes())
         for rel_dir in (
             "usr/share/gnome-shell/extensions/02-shell-theme@02os",
+            "usr/share/gnome-shell/extensions/02-panel-layout@02os",
+            "usr/share/gnome-shell/extensions/02-snap-layout@02os",
+            "usr/local/lib/02os-oobe",
             "usr/share/gnome-shell/theme/02os",
             "usr/share/02os/appearance",
             "usr/share/gnome-control-center/keybindings",

@@ -1,0 +1,21 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-only
+"""Launcher for 02 Setup (live ISO graphical OS installer)."""
+
+from pathlib import Path
+import sys
+
+
+def _resolve_lib_dir() -> Path:
+    installed = Path("/usr/local/lib/02os-setup")
+    if installed.is_dir():
+        return installed
+    return Path(__file__).resolve().parents[1] / "lib" / "02os-setup"
+
+
+sys.path.insert(0, str(_resolve_lib_dir()))
+
+from app import main  # noqa: E402
+
+if __name__ == "__main__":
+    sys.exit(main())

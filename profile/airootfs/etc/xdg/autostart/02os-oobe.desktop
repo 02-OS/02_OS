@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Welcome to 02_OS
+Comment=First-boot onboarding and theme setup for 02_OS
+Exec=/usr/local/bin/02os-oobe --autostart
+Icon=02os-logo
+Terminal=false
+Categories=System;Settings;
+OnlyShowIn=GNOME;
+X-GNOME-Autostart-enabled=true
+NoDisplay=true

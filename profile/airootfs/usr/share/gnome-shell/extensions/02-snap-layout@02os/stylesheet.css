@@ -1,0 +1,95 @@
+.o2os-snap-bar {
+  background-color: rgba(15, 21, 33, 0.90);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  border-radius: 16px;
+  padding: 10px 12px;
+  spacing: 10px;
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.52);
+}
+
+.o2os-light .o2os-snap-bar {
+  background-color: rgba(246, 249, 253, 0.94);
+  border: 1px solid rgba(15, 23, 42, 0.15);
+  box-shadow: 0 14px 32px rgba(15, 23, 42, 0.18);
+}
+
+.o2os-snap-bar-wrapper {
+  spacing: 6px;
+}
+
+.o2os-snap-bar-hint {
+  font-size: 0.80em;
+  font-weight: 600;
+  color: rgba(226, 232, 240, 0.78);
+  text-align: center;
+}
+
+.o2os-light .o2os-snap-bar-hint {
+  color: rgba(15, 23, 42, 0.70);
+}
+
+.o2os-snap-row {
+  spacing: 8px;
+}
+
+.o2os-snap-card {
+  background-color: rgba(255, 255, 255, 0.04);
+  border: 1px solid rgba(255, 255, 255, 0.10);
+  border-radius: 9px;
+  padding: 4px;
+}
+
+.o2os-light .o2os-snap-card {
+  background-color: rgba(15, 23, 42, 0.04);
+  border: 1px solid rgba(15, 23, 42, 0.10);
+}
+
+.o2os-snap-zone {
+  background-color: rgba(148, 163, 184, 0.24);
+  border: 1px solid rgba(226, 232, 240, 0.26);
+  border-radius: 4px;
+  transition-duration: 90ms;
+}
+
+.o2os-light .o2os-snap-zone {
+  background-color: rgba(51, 65, 85, 0.15);
+  border: 1px solid rgba(15, 23, 42, 0.20);
+}
+
+.o2os-snap-zone:hover,
+.o2os-snap-zone-active {
+  background-color: rgba(56, 189, 248, 0.58);
+  border-color: #38bdf8;
+  box-shadow: 0 0 8px rgba(56, 189, 248, 0.45);
+}
+
+.o2os-light .o2os-snap-zone:hover,
+.o2os-light .o2os-snap-zone-active {
+  background-color: rgba(14, 165, 233, 0.52);
+  border-color: #0284c7;
+}
+
+.o2os-snap-preview {
+  background-color: rgba(56, 189, 248, 0.20);
+  border: 2px solid rgba(56, 189, 248, 0.85);
+  border-radius: 12px;
+  box-shadow: 0 8px 28px rgba(14, 165, 233, 0.26);
+}
+
+.o2os-light .o2os-snap-preview {
+  background-color: rgba(14, 165, 233, 0.18);
+  border: 2px solid rgba(2, 132, 199, 0.85);
+}
+
+.o2os-snap-backdrop {
+  background-color: rgba(2, 6, 23, 0.14);
+}
+
+.o2os-snap-menu-grid {
+  padding: 6px 10px 8px 10px;
+  spacing: 8px;
+}
+
+.o2os-snap-menu-row {
+  spacing: 8px;
+}

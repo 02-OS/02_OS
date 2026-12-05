@@ -10,5 +10,10 @@
       <default>true</default>
       <summary>Notify on phase changes and new approvals</summary>
     </key>
+    <key name="compact-indicator" type="b">
+      <default>true</default>
+      <summary>Use compact 02 status pill in the top bar</summary>
+      <description>When enabled, shows a compact 02 badge and status dot in the panel and hides the duplicate index phase button. Disable to show verbose status labels.</description>
+    </key>
   </schema>
 </schemalist>

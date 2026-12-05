@@ -1,4 +1,234 @@
+/* 02_OS Preset 03 — Frosted Top Bar + Sleek Full-Height Left Rail */
+
+#panel {
+  background-color: rgba(18, 24, 36, 0.84);
+  border-bottom: 1px solid rgba(255, 255, 255, 0.11);
+  color: #e9eff7;
+  font-weight: 500;
+  font-size: 0.94em;
+  box-shadow: 0 2px 12px rgba(0, 0, 0, 0.30);
+  transition-duration: 160ms;
+}
+
+#panel.o2os-bar-glass {
+  background-color: rgba(16, 22, 33, 0.64);
+  border-bottom: 1px solid rgba(255, 255, 255, 0.10);
+}
+
+#panel.o2os-bar-frosted {
+  background-color: rgba(20, 27, 40, 0.86);
+  border-bottom: 1px solid rgba(148, 163, 184, 0.22);
+}
+
+#panel.solid,
+#panel.o2os-bar-solid {
+  background-color: rgba(14, 18, 27, 0.98);
+  border-bottom: 1px solid rgba(255, 255, 255, 0.12);
+}
+
+#panel.o2os-light {
+  background-color: rgba(239, 244, 249, 0.88);
+  border-bottom: 1px solid rgba(15, 23, 42, 0.13);
+  color: #0f172a;
+  box-shadow: 0 2px 10px rgba(15, 23, 42, 0.09);
+}
+
+#panel.o2os-light.o2os-bar-glass {
+  background-color: rgba(244, 248, 252, 0.68);
+}
+
+#panel.o2os-light.o2os-bar-frosted {
+  background-color: rgba(238, 243, 249, 0.90);
+  border-bottom: 1px solid rgba(15, 23, 42, 0.16);
+}
+
+#panel.o2os-light.solid,
+#panel.o2os-light.o2os-bar-solid {
+  background-color: rgba(241, 245, 249, 0.98);
+  border-bottom: 1px solid rgba(15, 23, 42, 0.16);
+}
+
+#panel .panel-button {
+  color: #e9eff7;
+  border-radius: 10px;
+  margin: 3px 2px;
+  padding: 0 8px;
+  border: 1px solid transparent;
+  transition-duration: 135ms;
+}
+
+#panel.o2os-light .panel-button {
+  color: #0f172a;
+}
+
+#panel .panel-button:hover {
+  background-color: rgba(56, 189, 248, 0.14);
+  border-color: rgba(56, 189, 248, 0.30);
+  box-shadow: none;
+}
+
+#panel .panel-button:active,
+#panel .panel-button:overview,
+#panel .panel-button:focus,
+#panel .panel-button:checked {
+  background-color: rgba(14, 165, 233, 0.25);
+  border-color: rgba(56, 189, 248, 0.50);
+  box-shadow: none;
+}
+
+#panel.o2os-light .panel-button:hover {
+  background-color: rgba(14, 165, 233, 0.13);
+  border-color: rgba(14, 165, 233, 0.28);
+}
+
+#panel.o2os-light .panel-button:active,
+#panel.o2os-light .panel-button:overview,
+#panel.o2os-light .panel-button:focus,
+#panel.o2os-light .panel-button:checked {
+  background-color: rgba(14, 165, 233, 0.22);
+  border-color: rgba(14, 165, 233, 0.46);
+}
+
+#panel .clock-display {
+  font-weight: 600;
+  font-size: 0.94em;
+  letter-spacing: 0.01em;
+  padding: 0 5px;
+}
+
+/* Menus, Quick Settings, Notifications */
+.popup-menu-content {
+  background-color: rgba(18, 24, 36, 0.94);
+  border: 1px solid rgba(255, 255, 255, 0.13);
+  border-radius: 12px;
+  color: #e9eff7;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.48);
+  padding: 7px;
+}
+
+.o2os-light .popup-menu-content {
+  background-color: rgba(248, 250, 252, 0.95);
+  border: 1px solid rgba(15, 23, 42, 0.14);
+  color: #0f172a;
+  box-shadow: 0 12px 28px rgba(15, 23, 42, 0.16);
+}
+
+.popup-menu-item {
+  border-radius: 8px;
+  transition-duration: 115ms;
+}
+
+.popup-menu-item:hover,
+.popup-menu-item:focus,
+.popup-menu-item.selected {
+  background-color: rgba(56, 189, 248, 0.16);
+}
+
+.quick-settings {
+  background-color: rgba(18, 24, 36, 0.95);
+  border: 1px solid rgba(255, 255, 255, 0.13);
+  border-radius: 14px;
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.50);
+  padding: 16px;
+}
+
+.o2os-light .quick-settings {
+  background-color: rgba(248, 250, 252, 0.96);
+  border: 1px solid rgba(15, 23, 42, 0.14);
+  color: #0f172a;
+  box-shadow: 0 14px 32px rgba(15, 23, 42, 0.16);
+}
+
+.quick-toggle {
+  border-radius: 10px;
+  background-color: rgba(255, 255, 255, 0.08);
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  transition-duration: 135ms;
+}
+
+.quick-toggle:hover {
+  background-color: rgba(255, 255, 255, 0.13);
+}
+
+.o2os-light .quick-toggle {
+  background-color: rgba(15, 23, 42, 0.07);
+  border-color: rgba(15, 23, 42, 0.08);
+  color: #0f172a;
+}
+
+.o2os-light .quick-toggle:hover {
+  background-color: rgba(15, 23, 42, 0.12);
+}
+
+.quick-toggle:checked,
+.quick-menu-toggle:checked {
+  background-color: #0ea5e9;
+  border-color: rgba(125, 211, 252, 0.58);
+  color: #06131f;
+}
+
+.quick-toggle:checked:hover,
+.quick-menu-toggle:checked:hover {
+  background-color: #38bdf8;
+}
+
+.message {
+  background-color: rgba(22, 30, 44, 0.92);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 10px;
+  box-shadow: 0 5px 18px rgba(0, 0, 0, 0.34);
+  color: #e9eff7;
+}
+
+.message:hover {
+  background-color: rgba(28, 38, 56, 0.95);
+  border-color: rgba(56, 189, 248, 0.32);
+}
+
+.o2os-light .message {
+  background-color: rgba(255, 255, 255, 0.94);
+  border: 1px solid rgba(15, 23, 42, 0.12);
+  color: #0f172a;
+  box-shadow: 0 5px 16px rgba(15, 23, 42, 0.12);
+}
+
 .popup-dialog,
 .window-frame {
   border-radius: 8px;
+}
+
+.modal-dialog {
+  background-color: rgba(18, 24, 36, 0.96);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 12px;
+  box-shadow: 0 16px 40px rgba(0, 0, 0, 0.55);
+}
+
+/* Edge-to-edge sleek left rail dock */
+#dashtodockContainer.extended #dash .dash-background,
+#dashtodockContainer.left #dash .dash-background {
+  border-radius: 0;
+  border-top: none;
+  border-bottom: none;
+  border-left: none;
+  border-right: 1px solid rgba(255, 255, 255, 0.13);
+  box-shadow: 4px 0 20px rgba(0, 0, 0, 0.32);
+  padding: 6px 4px;
+}
+
+.o2os-light #dashtodockContainer.extended #dash .dash-background,
+.o2os-light #dashtodockContainer.left #dash .dash-background {
+  border-right: 1px solid rgba(15, 23, 42, 0.14);
+  box-shadow: 4px 0 18px rgba(15, 23, 42, 0.10);
+}
+
+#dashtodockContainer .app-well-app:hover .overview-icon,
+#dashtodockContainer .show-apps:hover .overview-icon {
+  background-color: rgba(56, 189, 248, 0.16);
+  border-radius: 10px;
+}
+
+#dashtodockContainer .app-well-app.focused .overview-icon {
+  background-color: rgba(14, 165, 233, 0.22);
+  border-radius: 10px;
 }

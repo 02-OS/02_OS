@@ -1,0 +1,130 @@
+.o2os-taskbar-apps {
+  spacing: 4px;
+  padding: 0 4px;
+}
+
+.o2os-taskbar-icons {
+  spacing: 3px;
+}
+
+.o2os-taskbar-launcher {
+  border-radius: 7px;
+  padding: 6px 9px;
+  margin: 4px 2px;
+  background-color: rgba(56, 189, 248, 0.14);
+  border: 1px solid rgba(56, 189, 248, 0.30);
+  color: #e6edf7;
+  transition-duration: 120ms;
+}
+
+.o2os-taskbar-launcher:hover {
+  background-color: rgba(56, 189, 248, 0.24);
+  border-color: rgba(56, 189, 248, 0.55);
+}
+
+.o2os-taskbar-launcher:active {
+  background-color: rgba(14, 165, 233, 0.34);
+}
+
+.o2os-light .o2os-taskbar-launcher {
+  background-color: rgba(14, 165, 233, 0.12);
+  border-color: rgba(14, 165, 233, 0.32);
+  color: #0f172a;
+}
+
+.o2os-light .o2os-taskbar-launcher:hover {
+  background-color: rgba(14, 165, 233, 0.22);
+}
+
+.o2os-taskbar-sep {
+  width: 1px;
+  margin: 10px 4px;
+  background-color: rgba(255, 255, 255, 0.16);
+}
+
+.o2os-light .o2os-taskbar-sep {
+  background-color: rgba(15, 23, 42, 0.16);
+}
+
+.o2os-taskbar-app {
+  border-radius: 6px;
+  padding: 4px 7px 2px 7px;
+  margin: 3px 1px;
+  border: 1px solid transparent;
+  background-color: transparent;
+  transition-duration: 120ms;
+}
+
+.o2os-taskbar-app:hover {
+  background-color: rgba(255, 255, 255, 0.11);
+  border-color: rgba(255, 255, 255, 0.14);
+}
+
+.o2os-taskbar-app-focused {
+  background-color: rgba(56, 189, 248, 0.16);
+  border-color: rgba(56, 189, 248, 0.34);
+}
+
+.o2os-light .o2os-taskbar-app:hover {
+  background-color: rgba(15, 23, 42, 0.08);
+  border-color: rgba(15, 23, 42, 0.12);
+}
+
+.o2os-light .o2os-taskbar-app-focused {
+  background-color: rgba(14, 165, 233, 0.15);
+  border-color: rgba(14, 165, 233, 0.34);
+}
+
+.o2os-taskbar-app-box {
+  spacing: 2px;
+}
+
+.o2os-task-dot {
+  height: 3px;
+  width: 8px;
+  border-radius: 2px;
+  background-color: rgba(148, 163, 184, 0.85);
+}
+
+.o2os-task-dot-focused {
+  width: 18px;
+  background-color: #38bdf8;
+  box-shadow: 0 0 6px rgba(56, 189, 248, 0.65);
+}
+
+.o2os-task-dot-hidden {
+  height: 3px;
+  width: 8px;
+  background-color: transparent;
+}
+
+.o2os-light .o2os-task-dot {
+  background-color: rgba(71, 85, 105, 0.72);
+}
+
+.o2os-light .o2os-task-dot-focused {
+  background-color: #0284c7;
+  box-shadow: 0 0 5px rgba(2, 132, 199, 0.45);
+}
+
+.o2os-taskbar-tooltip {
+  background-color: rgba(15, 21, 32, 0.94);
+  color: #edf2f9;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  border-radius: 7px;
+  padding: 4px 10px;
+  font-size: 0.86em;
+  font-weight: 600;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.45);
+}
+
+.o2os-light .o2os-taskbar-tooltip {
+  background-color: rgba(248, 250, 252, 0.96);
+  color: #0f172a;
+  border-color: rgba(15, 23, 42, 0.16);
+  box-shadow: 0 6px 16px rgba(15, 23, 42, 0.16);
+}
+
+.o2os-clock-right {
+  padding: 0 8px 0 6px;
+}

@@ -211,8 +211,9 @@ class OSProfileTests(unittest.TestCase):
         exec_lines = [line for line in desktop.splitlines() if line.startswith("Exec=")]
         self.assertTrue(exec_lines)
         for line in exec_lines:
-            self.assertIn("02os-install", line)
+            self.assertTrue("02os-setup" in line or "02os-install" in line, line)
             self.assertNotIn("sudo archinstall", line)
+        self.assertIn("Exec=/usr/local/bin/02os-setup --install", exec_lines)
         plugin = (OVERLAY / "usr/local/share/02os/archinstall_plugin.py").read_text()
         self.assertIn("__archinstall__version__ = 4.5", plugin)
         self.assertIn("def on_install", plugin)
@@ -911,6 +912,11 @@ class OSProfileTests(unittest.TestCase):
             "usr/local/bin/02os-configure-boot-loader",
             "usr/local/bin/02os-appearance",
             "usr/share/applications/02os-appearance.desktop",
+            "usr/local/bin/02os-oobe",
+            "etc/xdg/autostart/02os-oobe.desktop",
+            "usr/share/glib-2.0/schemas/org.gnome.shell.extensions.02-agent-status.gschema.xml",
+            "usr/share/glib-2.0/schemas/org.gnome.shell.extensions.o2os-layout.gschema.xml",
+            "usr/share/glib-2.0/schemas/org.gnome.shell.extensions.o2os-snap.gschema.xml",
             "usr/local/bin/02os-check-installed-session",
             "usr/share/libalpm/hooks/50-02os-boot-splash.hook",
             "usr/share/libalpm/hooks/95-02os-boot-splash-new-kernel.hook",
@@ -921,6 +927,9 @@ class OSProfileTests(unittest.TestCase):
             shutil.copyfile(OVERLAY / rel, destination)
         for rel_dir in (
             "usr/share/gnome-shell/extensions/02-shell-theme@02os",
+            "usr/share/gnome-shell/extensions/02-panel-layout@02os",
+            "usr/share/gnome-shell/extensions/02-snap-layout@02os",
+            "usr/local/lib/02os-oobe",
             "usr/share/gnome-shell/theme/02os",
             "usr/share/02os/appearance",
             "usr/share/gnome-control-center/keybindings",

@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<schemalist>
+  <schema id="org.gnome.shell.extensions.o2os-layout" path="/org/gnome/shell/extensions/o2os-layout/">
+    <key name="layout-mode" type="s">
+      <choices>
+        <choice value="unified-bottom"/>
+        <choice value="floating-dock"/>
+        <choice value="left-rail"/>
+      </choices>
+      <default>'floating-dock'</default>
+      <summary>Desktop taskbar and dock layout mode</summary>
+      <description>Selects unified-bottom (preset 01), floating-dock (preset 02), or left-rail (preset 03).</description>
+    </key>
+    <key name="taskbar-height" type="i">
+      <default>48</default>
+      <range min="38" max="64"/>
+      <summary>Unified bottom taskbar height in pixels</summary>
+    </key>
+    <key name="center-taskbar-apps" type="b">
+      <default>true</default>
+      <summary>Center applications in the unified bottom taskbar</summary>
+    </key>
+    <key name="bar-style" type="s">
+      <choices>
+        <choice value="glass"/>
+        <choice value="frosted"/>
+        <choice value="solid"/>
+      </choices>
+      <default>'glass'</default>
+      <summary>Status bar surface style</summary>
+    </key>
+    <key name="clock-show-seconds" type="b">
+      <default>false</default>
+      <summary>Show seconds in the panel clock</summary>
+    </key>
+  </schema>
+</schemalist>
