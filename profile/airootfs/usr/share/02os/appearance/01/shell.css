@@ -201,19 +201,56 @@
 }
 
 .quick-toggle {
-  border-radius: 6px;
-  background-color: rgba(255, 255, 255, 0.08);
-  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 8px;
+  background-color: rgba(255, 255, 255, 0.09);
+  border: none;
+  color: #e6edf7;
   transition-duration: 130ms;
 }
 
 .quick-toggle:hover {
-  background-color: rgba(255, 255, 255, 0.13);
+  background-color: rgba(255, 255, 255, 0.15);
+}
+
+.quick-toggle-has-menu .quick-toggle:ltr {
+  border-radius: 8px 0 0 8px;
+}
+
+.quick-toggle-has-menu .quick-toggle:rtl {
+  border-radius: 0 8px 8px 0;
+}
+
+.quick-toggle-has-menu .quick-toggle:ltr:last-child,
+.quick-toggle-has-menu .quick-toggle:rtl:last-child {
+  border-radius: 8px;
+}
+
+.quick-toggle-has-menu .quick-toggle-menu-button {
+  background-color: rgba(255, 255, 255, 0.12);
+  border: none;
+  color: #e6edf7;
+  transition-duration: 130ms;
+}
+
+.quick-toggle-has-menu .quick-toggle-menu-button:ltr {
+  border-radius: 0 8px 8px 0;
+}
+
+.quick-toggle-has-menu .quick-toggle-menu-button:rtl {
+  border-radius: 8px 0 0 8px;
+}
+
+.quick-toggle-has-menu .quick-toggle-menu-button:hover {
+  background-color: rgba(255, 255, 255, 0.18);
+}
+
+.quick-toggle-has-menu .quick-toggle-separator {
+  width: 1px;
+  background-color: rgba(255, 255, 255, 0.14);
 }
 
 .o2os-light .quick-toggle {
   background-color: rgba(15, 23, 42, 0.07);
-  border-color: rgba(15, 23, 42, 0.08);
   color: #0f172a;
 }
 
@@ -221,16 +258,70 @@
   background-color: rgba(15, 23, 42, 0.12);
 }
 
+.o2os-light .quick-toggle-has-menu .quick-toggle-menu-button {
+  background-color: rgba(15, 23, 42, 0.10);
+  color: #0f172a;
+}
+
+.o2os-light .quick-toggle-has-menu .quick-toggle-menu-button:hover {
+  background-color: rgba(15, 23, 42, 0.16);
+}
+
+.o2os-light .quick-toggle-has-menu .quick-toggle-separator {
+  background-color: rgba(15, 23, 42, 0.14);
+}
+
 .quick-toggle:checked,
 .quick-menu-toggle:checked {
   background-color: #0ea5e9;
-  border-color: rgba(125, 211, 252, 0.55);
-  color: #06131f;
+  color: #ffffff;
 }
 
 .quick-toggle:checked:hover,
 .quick-menu-toggle:checked:hover {
   background-color: #38bdf8;
+  color: #ffffff;
+}
+
+.quick-toggle-has-menu .quick-toggle-menu-button:checked {
+  background-color: #0284c7;
+  color: #ffffff;
+}
+
+.quick-toggle-has-menu .quick-toggle-menu-button:checked:hover {
+  background-color: #0ea5e9;
+  color: #ffffff;
+}
+
+.quick-toggle-has-menu:checked .quick-toggle-separator {
+  background-color: rgba(255, 255, 255, 0.28);
+}
+
+.quick-toggle-menu {
+  background-color: rgba(22, 30, 44, 0.96);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 10px;
+}
+
+.o2os-light .quick-toggle-menu {
+  background-color: rgba(248, 250, 252, 0.97);
+  border: 1px solid rgba(15, 23, 42, 0.13);
+  color: #0f172a;
+}
+
+.quick-toggle-menu .header .icon.active {
+  background-color: #0ea5e9;
+  color: #ffffff;
+}
+
+.quick-settings .slider {
+  -barlevel-active-background-color: #0ea5e9;
+  -barlevel-background-color: rgba(255, 255, 255, 0.16);
+}
+
+.o2os-light .quick-settings .slider {
+  -barlevel-active-background-color: #0284c7;
+  -barlevel-background-color: rgba(15, 23, 42, 0.15);
 }
 
 .message {
