@@ -38,12 +38,14 @@ from backend.disks import (  # noqa: E402
     GPT_ESP_GUID,
     MIB,
     DetectedOS,
+    DiskInfo,
     HostProbe,
     PartitionInfo,
     build_simulated_host_probe,
     inspect_esp_directory,
     parse_blkid_export,
     parse_lsblk_json,
+    parse_lspci_hardware,
     parse_os_release_text,
     probe_power_status,
 )
@@ -58,11 +60,16 @@ from backend.ipc import (  # noqa: E402
     make_stage_event,
 )
 from backend.plan import (  # noqa: E402
+    ARCHINSTALL_GFX_ALL_OPEN,
+    ARCHINSTALL_GFX_NVIDIA_OPEN,
     InstallPlan,
     ManualPartitionSpec,
     build_archinstall_files,
     describe_actions,
+    dual_boot_min_required_bytes,
     hash_password_sha512,
+    resolve_dual_boot_esp_strategy,
+    resolve_gfx_driver,
     score_password_strength,
     sha512_crypt_pure,
     suggest_username,
@@ -832,10 +839,214 @@ class ArchinstallGenerationTests(unittest.TestCase):
         plan = _make_base_plan(target_disk="/dev/vda", firmware="bios")
         cfg, _creds = build_archinstall_files(plan, host_probe=self.probe, password_hasher=self.fake_hash)
         self.assertEqual(cfg["bootloader_config"]["bootloader"], "Grub")
-        bios_p, root_p = cfg["disk_config"]["device_modifications"][0]["partitions"]
-        self.assertEqual(bios_p["flags"], ["bios_grub"])
-        self.assertIsNone(bios_p["fs_type"])
-        self.assertEqual(root_p["start"]["value"], 3)
+        boot_p, root_p = cfg["disk_config"]["device_modifications"][0]["partitions"]
+        self.assertEqual(boot_p["flags"], ["boot"])
+        self.assertEqual(boot_p["fs_type"], "ext4")
+        self.assertEqual(boot_p["mountpoint"], "/boot")
+        self.assertEqual(boot_p["size"]["value"], 1024)
+        self.assertEqual(root_p["start"]["value"], 1025)
+
+    def test_parse_lspci_vmd_and_nvidia_turing_vs_legacy(self) -> None:
+        vmd_and_rtx = (
+            "00:0e.0 RAID bus controller [0104]: Intel Corporation Volume Management Device NVMe RAID Controller [8086:9a0b]\n"
+            "00:02.0 VGA compatible controller [0300]: Intel Corporation Alder Lake-P Integrated Graphics Controller [8086:46a6] (rev 0c)\n"
+            "01:00.0 3D controller [0302]: NVIDIA Corporation AD104M [GeForce RTX 4070 Max-Q / Mobile] [10de:2820] (rev a1)\n"
+        )
+        hw = parse_lspci_hardware(vmd_and_rtx)
+        self.assertTrue(hw["vmd_or_raid_detected"])
+        self.assertEqual(hw["gpu_vendor"], "nvidia")
+        self.assertTrue(hw["nvidia_detected"])
+        self.assertTrue(hw["nvidia_turing_plus"])
+        self.assertIn("RTX 4070", hw["gpu_summary"])
+
+        pascal = (
+            "01:00.0 VGA compatible controller [0300]: NVIDIA Corporation GP104 [GeForce GTX 1080] [10de:1b80] (rev a1)\n"
+        )
+        hw_old = parse_lspci_hardware(pascal)
+        self.assertFalse(hw_old["vmd_or_raid_detected"])
+        self.assertEqual(hw_old["gpu_vendor"], "nvidia")
+        self.assertTrue(hw_old["nvidia_detected"])
+        self.assertFalse(hw_old["nvidia_turing_plus"])
+
+        amd_vm = (
+            "00:01.0 VGA compatible controller [0300]: Red Hat, Inc. Virtio 1.0 GPU [1af4:1050] (rev 01)\n"
+        )
+        hw_vm = parse_lspci_hardware(amd_vm)
+        self.assertEqual(hw_vm["gpu_vendor"], "vm")
+        self.assertFalse(hw_vm["nvidia_detected"])
+
+    def test_small_100mib_windows_esp_selects_xbootldr_and_preserves_efi(self) -> None:
+        probe = build_simulated_host_probe()
+        esp = probe.disks[0].partitions[0]
+        esp.size_bytes = 100 * MIB
+        esp.used_bytes = 35 * MIB
+        esp.free_bytes = 65 * MIB
+        self.assertFalse(esp.esp_has_room_for_kernels)
+
+        plan = _make_base_plan(
+            mode="dual_boot",
+            target_disk="/dev/nvme0n1",
+            dual_boot_partition="/dev/nvme0n1p2",
+            shrink_to_bytes=120 * GIB,
+            shared_esp_path="/dev/nvme0n1p1",
+            existing_os_detected=True,
+        )
+        self.assertEqual(resolve_dual_boot_esp_strategy(plan, probe), "xbootldr")
+        self.assertEqual(dual_boot_min_required_bytes(plan, probe), 17 * GIB)
+
+        # Freeing only 16 GiB fails under xbootldr (needs 16 GiB root + 1 GiB /boot = 17 GiB)
+        too_tight = _make_base_plan(
+            mode="dual_boot",
+            target_disk="/dev/nvme0n1",
+            dual_boot_partition="/dev/nvme0n1p2",
+            shrink_to_bytes=184 * GIB,
+            shared_esp_path="/dev/nvme0n1p1",
+            existing_os_detected=True,
+        )
+        self.assertTrue(any(i.severity == "error" and i.field == "shrink_to_bytes" for i in validate_plan(too_tight, probe)))
+
+        cfg, _creds = build_archinstall_files(plan, host_probe=probe, password_hasher=self.fake_hash)
+        dev_mod = cfg["disk_config"]["device_modifications"][0]
+        self.assertFalse(dev_mod["wipe"])
+        efi_p, boot_p, root_p = dev_mod["partitions"]
+
+        # Existing 100 MiB Windows ESP mounted at /efi with status="existing" and flags=["esp"] ONLY!
+        self.assertEqual(efi_p["status"], "existing")
+        self.assertEqual(efi_p["dev_path"], "/dev/nvme0n1p1")
+        self.assertEqual(efi_p["mountpoint"], "/efi")
+        self.assertEqual(efi_p["flags"], ["esp"])
+        self.assertEqual(efi_p["size"]["value"], 100 * MIB)
+
+        # New 1024 MiB FAT32 XBOOTLDR /boot with flags=["boot", "bls_boot"]
+        self.assertEqual(boot_p["status"], "create")
+        self.assertIsNone(boot_p["dev_path"])
+        self.assertEqual(boot_p["fs_type"], "fat32")
+        self.assertEqual(boot_p["mountpoint"], "/boot")
+        self.assertEqual(boot_p["flags"], ["boot", "bls_boot"])
+        self.assertEqual(boot_p["size"]["value"], 1024)
+
+        # Root starts immediately after XBOOTLDR /boot
+        self.assertEqual(root_p["status"], "create")
+        self.assertEqual(root_p["start"]["value"], boot_p["start"]["value"] + 1024)
+        self.assertEqual(root_p["size"]["value"], 80 * 1024 - 1024)
+
+        # Actions clearly mention XBOOTLDR and Windows LOCAL RTC
+        actions = describe_actions(plan, probe)
+        descs = " ".join(a.description for a in actions)
+        self.assertIn("XBOOTLDR", descs)
+        self.assertIn("/efi", descs)
+        self.assertIn("LOCAL", descs)
+
+    def test_512mib_esp_with_low_free_space_switches_to_xbootldr(self) -> None:
+        probe = build_simulated_host_probe()
+        esp = probe.disks[0].partitions[0]
+        esp.size_bytes = 512 * MIB
+        esp.free_bytes = 120 * MIB  # < 300 MiB free threshold
+        self.assertFalse(esp.esp_has_room_for_kernels)
+        plan = _make_base_plan(
+            mode="dual_boot",
+            target_disk="/dev/nvme0n1",
+            dual_boot_partition="/dev/nvme0n1p2",
+            shrink_to_bytes=120 * GIB,
+            shared_esp_path="/dev/nvme0n1p1",
+            existing_os_detected=True,
+        )
+        self.assertEqual(resolve_dual_boot_esp_strategy(plan, probe), "xbootldr")
+
+    def test_hard_pre_shrink_offline_and_low_battery_gates(self) -> None:
+        probe = build_simulated_host_probe()
+        probe.network_state = "disconnected"
+        probe.network_connectivity = "none"
+        probe.has_signed_repo = False
+        probe.is_simulated = False
+
+        plan = _make_base_plan(
+            mode="dual_boot",
+            target_disk="/dev/nvme0n1",
+            dual_boot_partition="/dev/nvme0n1p2",
+            shrink_to_bytes=120 * GIB,
+            shared_esp_path="/dev/nvme0n1p1",
+            existing_os_detected=True,
+        )
+        issues_offline = validate_plan(plan, probe, require_network=True)
+        self.assertTrue(any(i.severity == "error" and i.field == "network" for i in issues_offline))
+
+        # Supplying mirrors or online state clears the network error
+        probe.network_state = "connected"
+        probe.network_connectivity = "full"
+        self.assertFalse(any(i.severity == "error" and i.field == "network" for i in validate_plan(plan, probe, require_network=True)))
+
+        # Battery < 25% unplugged blocks active dual-boot shrink!
+        probe.on_ac = False
+        probe.battery_percent = 18
+        issues_bat = validate_plan(plan, probe, require_network=True)
+        self.assertTrue(any(i.severity == "error" and i.field == "power" for i in issues_bat))
+
+        # Plugging in AC or charging >= 25% clears the hard battery gate
+        probe.on_ac = True
+        self.assertFalse(any(i.severity == "error" and i.field == "power" for i in validate_plan(plan, probe, require_network=True)))
+
+    def test_bios_dual_boot_layouts_and_mbr_limit(self) -> None:
+        p1 = PartitionInfo(
+            dev_path="/dev/vda1", parent_disk="/dev/vda", partn=1,
+            start_bytes=1 * MIB, size_bytes=20 * GIB, fs_type="ext4",
+            detected_os="Existing Linux", resizable=False,
+        )
+        disk = DiskInfo(
+            dev_path="/dev/vda", model="BIOS MBR Disk", size_bytes=60 * GIB,
+            pttype="dos", partitions=[p1],
+            free_regions=[type(self.probe.disks[1].free_regions[0])(start_bytes=20 * GIB + 1 * MIB, size_bytes=39 * GIB)],
+            detected_oses=[DetectedOS(name="Existing Linux", kind="linux", dev_path="/dev/vda1")],
+        )
+        bios_probe = HostProbe(
+            firmware="bios", disks=[disk], on_ac=True,
+            network_state="connected", network_connectivity="full",
+        )
+        plan = _make_base_plan(
+            mode="dual_boot", target_disk="/dev/vda", target_disk_size_bytes=60 * GIB,
+            firmware="bios", use_free_space=True, existing_os_detected=True,
+        )
+        self.assertEqual([i for i in validate_plan(plan, bios_probe) if i.severity == "error"], [])
+        cfg, _ = build_archinstall_files(plan, host_probe=bios_probe, password_hasher=self.fake_hash)
+        self.assertEqual(cfg["bootloader_config"]["bootloader"], "Grub")
+        boot_p, root_p = cfg["disk_config"]["device_modifications"][0]["partitions"]
+        self.assertEqual(boot_p["mountpoint"], "/boot")
+        self.assertEqual(boot_p["fs_type"], "ext4")
+        self.assertEqual(boot_p["flags"], ["boot"])
+        self.assertEqual(root_p["mountpoint"], "/")
+
+        # 3 existing MBR partitions + unencrypted ext4 -> single root with flags=["boot"]
+        p2 = PartitionInfo(dev_path="/dev/vda2", parent_disk="/dev/vda", partn=2, start_bytes=10 * GIB, size_bytes=5 * GIB, fs_type="ext4")
+        p3 = PartitionInfo(dev_path="/dev/vda3", parent_disk="/dev/vda", partn=3, start_bytes=15 * GIB, size_bytes=5 * GIB, fs_type="ext4")
+        disk.partitions = [p1, p2, p3]
+        cfg3, _ = build_archinstall_files(plan, host_probe=bios_probe, password_hasher=self.fake_hash)
+        self.assertEqual(len(cfg3["disk_config"]["device_modifications"][0]["partitions"]), 1)
+        self.assertEqual(cfg3["disk_config"]["device_modifications"][0]["partitions"][0]["flags"], ["boot"])
+
+        # 4 existing MBR partitions -> rejected
+        p4 = PartitionInfo(dev_path="/dev/vda4", parent_disk="/dev/vda", partn=4, start_bytes=20 * GIB, size_bytes=2 * GIB, fs_type="ext4")
+        disk.partitions = [p1, p2, p3, p4]
+        self.assertTrue(any(i.severity == "error" and "4 primary" in i.message for i in validate_plan(plan, bios_probe)))
+
+    def test_nvidia_gfx_driver_resolution(self) -> None:
+        probe = build_simulated_host_probe()
+        plan_auto = _make_base_plan(target_disk="/dev/vda", gfx_driver="auto")
+        self.assertEqual(resolve_gfx_driver(plan_auto, probe), ARCHINSTALL_GFX_ALL_OPEN)
+
+        probe.nvidia_detected = True
+        probe.nvidia_turing_plus = True
+        probe.gpu_vendor = "nvidia"
+        self.assertEqual(resolve_gfx_driver(plan_auto, probe), ARCHINSTALL_GFX_NVIDIA_OPEN)
+        cfg, _ = build_archinstall_files(plan_auto, host_probe=probe, password_hasher=self.fake_hash)
+        self.assertEqual(cfg["profile_config"]["gfx_driver"], ARCHINSTALL_GFX_NVIDIA_OPEN)
+
+        # Explicit user override to open_source wins over NVIDIA auto-detection
+        plan_open = _make_base_plan(target_disk="/dev/vda", gfx_driver="open_source")
+        self.assertEqual(resolve_gfx_driver(plan_open, probe), ARCHINSTALL_GFX_ALL_OPEN)
+
+        # Legacy pre-Turing NVIDIA stays on open-source
+        probe.nvidia_turing_plus = False
+        self.assertEqual(resolve_gfx_driver(plan_auto, probe), ARCHINSTALL_GFX_ALL_OPEN)
 
     def test_dual_boot_shared_esp_existing_invariant_and_timeout(self) -> None:
         plan = _make_base_plan(

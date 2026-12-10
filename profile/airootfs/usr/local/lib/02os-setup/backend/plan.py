@@ -12,21 +12,37 @@ import subprocess
 from typing import Any, Callable
 import uuid
 
-from .disks import GIB, MIB, DiskInfo, HostProbe, PartitionInfo, format_bytes
+from .disks import (
+    GIB,
+    MIB,
+    MIN_SHARED_ESP_TOTAL_BYTES,
+    XBOOTLDR_SIZE_MIB,
+    DiskInfo,
+    HostProbe,
+    PartitionInfo,
+    format_bytes,
+)
 from .resize import MIN_OS_HEADROOM_BYTES, MIN_ROOT_BYTES
 
 ARCHINSTALL_VERSION = "4.5"
 DEFAULT_ESP_SIZE_MIB = 1024
+BIOS_BOOT_SIZE_MIB = 1024
 BIOS_GRUB_SIZE_MIB = 2
 MIN_MANUAL_ESP_MIB = 256
 MIN_MANUAL_ROOT_MIB = 16 * 1024
 MIN_PASSWORD_LEN = 4
 MIN_LUKS_PASSPHRASE_LEN = 8
+MIN_DUAL_BOOT_BATTERY_PCT = 25
+
+ARCHINSTALL_GFX_ALL_OPEN = "All open-source"
+ARCHINSTALL_GFX_NVIDIA_OPEN = "Nvidia (open kernel module for newer GPUs, Turing+)"
 
 VALID_MODES = frozenset({"erase", "dual_boot", "replace", "manual"})
 VALID_FILESYSTEMS = frozenset({"ext4", "btrfs"})
 VALID_MANUAL_ACTIONS = frozenset({"create", "keep", "format", "delete"})
 VALID_MANUAL_FS = frozenset({"ext4", "btrfs", "fat32", "xfs", "linux-swap", ""})
+VALID_ESP_STRATEGIES = frozenset({"auto", "shared_boot", "xbootldr", "dedicated_esp"})
+VALID_GFX_DRIVERS = frozenset({"auto", "open_source", "nvidia_open"})
 
 USERNAME_RE = re.compile(r"^[a-z_][a-z0-9_-]{0,31}$")
 HOSTNAME_RE = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$")
@@ -154,6 +170,7 @@ class InstallPlan:
     shared_esp_path: str | None = None
     shared_esp_start_bytes: int | None = None
     shared_esp_size_bytes: int | None = None
+    dual_boot_esp_strategy: str = "auto"  # "auto" | "shared_boot" | "xbootldr" | "dedicated_esp"
 
     # Replace-partition fields
     replace_partition: str | None = None
@@ -176,6 +193,7 @@ class InstallPlan:
     password: str = ""
     is_admin: bool = True
     install_developer_tools: bool = False
+    gfx_driver: str = "auto"  # "auto" | "open_source" | "nvidia_open"
 
     # Host / bootloader context
     firmware: str = "uefi"  # "uefi" | "bios"
@@ -219,6 +237,7 @@ class InstallPlan:
             "shared_esp_path": self.shared_esp_path,
             "shared_esp_start_bytes": self.shared_esp_start_bytes,
             "shared_esp_size_bytes": self.shared_esp_size_bytes,
+            "dual_boot_esp_strategy": self.dual_boot_esp_strategy,
             "replace_partition": self.replace_partition,
             "replace_partition_start_bytes": self.replace_partition_start_bytes,
             "replace_partition_size_bytes": self.replace_partition_size_bytes,
@@ -233,6 +252,7 @@ class InstallPlan:
             "password": self.password if include_secrets else "[REDACTED]",
             "is_admin": self.is_admin,
             "install_developer_tools": self.install_developer_tools,
+            "gfx_driver": self.gfx_driver,
             "firmware": self.firmware,
             "existing_os_detected": self.existing_os_detected,
             "mirror_urls": list(self.mirror_urls),
@@ -257,6 +277,7 @@ class InstallPlan:
             shared_esp_path=data.get("shared_esp_path"),
             shared_esp_start_bytes=data.get("shared_esp_start_bytes"),
             shared_esp_size_bytes=data.get("shared_esp_size_bytes"),
+            dual_boot_esp_strategy=str(data.get("dual_boot_esp_strategy", "auto")),
             replace_partition=data.get("replace_partition"),
             replace_partition_start_bytes=data.get("replace_partition_start_bytes"),
             replace_partition_size_bytes=data.get("replace_partition_size_bytes"),
@@ -273,6 +294,7 @@ class InstallPlan:
             password=str(data.get("password", "")),
             is_admin=bool(data.get("is_admin", True)),
             install_developer_tools=bool(data.get("install_developer_tools", False)),
+            gfx_driver=str(data.get("gfx_driver", "auto")),
             firmware=str(data.get("firmware", "uefi")),
             existing_os_detected=bool(data.get("existing_os_detected", False)),
             mirror_urls=[str(u) for u in (data.get("mirror_urls") or []) if u],
@@ -470,7 +492,90 @@ def _is_live_path(path: str | None, probe: HostProbe) -> bool:
     return False
 
 
-def validate_plan(plan: InstallPlan, host_probe: HostProbe) -> list[ValidationIssue]:
+def resolve_dual_boot_esp_strategy(
+    plan: InstallPlan,
+    host_probe: HostProbe | None = None,
+) -> str:
+    """Resolve the UEFI dual-boot ESP strategy: 'shared_boot', 'xbootldr', or 'dedicated_esp'.
+
+    Returns 'bios' when firmware is BIOS.
+    When an existing Windows/Linux ESP is smaller than 450 MiB (such as Windows'
+    stock 100 MiB or 260 MiB ESP) or has less than 300 MiB free, automatically
+    selects 'xbootldr' (mount existing ESP at /efi untouched + create a 1024 MiB
+    FAT32 XBOOTLDR partition at /boot for 02_OS kernels and initramfs).
+    """
+    if plan.firmware != "uefi":
+        return "bios"
+    if plan.dual_boot_esp_strategy in ("shared_boot", "xbootldr", "dedicated_esp"):
+        return plan.dual_boot_esp_strategy
+    disk = host_probe.find_disk(plan.target_disk) if host_probe else None
+    esp = _resolve_shared_esp(plan, disk)
+    if esp is not None:
+        return "shared_boot" if esp.esp_has_room_for_kernels else "xbootldr"
+    if plan.shared_esp_size_bytes is not None and plan.shared_esp_size_bytes < MIN_SHARED_ESP_TOTAL_BYTES:
+        return "xbootldr"
+    return "shared_boot"
+
+
+def dual_boot_needs_extra_boot_partition(
+    plan: InstallPlan,
+    host_probe: HostProbe | None = None,
+) -> bool:
+    """True when dual-boot allocates a new 1024 MiB /boot partition inside freed space."""
+    if plan.mode != "dual_boot":
+        return False
+    if plan.firmware == "uefi":
+        return resolve_dual_boot_esp_strategy(plan, host_probe) in ("xbootldr", "dedicated_esp")
+    disk = host_probe.find_disk(plan.target_disk) if host_probe else None
+    if (
+        disk is not None
+        and disk.pttype == "dos"
+        and len(disk.partitions) >= 3
+        and not plan.encrypt_luks
+        and plan.filesystem == "ext4"
+    ):
+        return False
+    return True
+
+
+def dual_boot_min_required_bytes(
+    plan: InstallPlan,
+    host_probe: HostProbe | None = None,
+) -> int:
+    """Minimum free/freed bytes required for dual-boot (16 GiB, or 17 GiB with XBOOTLDR/BIOS /boot)."""
+    extra = XBOOTLDR_SIZE_MIB * MIB if dual_boot_needs_extra_boot_partition(plan, host_probe) else 0
+    return MIN_ROOT_BYTES + extra
+
+
+def resolve_gfx_driver(
+    plan: InstallPlan,
+    host_probe: HostProbe | None = None,
+) -> str:
+    """Resolve the archinstall 4.5 `gfx_driver` string for *plan* and *host_probe*."""
+    choice = (plan.gfx_driver or "auto").strip().lower()
+    if choice == "nvidia_open":
+        return ARCHINSTALL_GFX_NVIDIA_OPEN
+    if choice == "open_source":
+        return ARCHINSTALL_GFX_ALL_OPEN
+    if host_probe is not None and host_probe.nvidia_turing_plus:
+        return ARCHINSTALL_GFX_NVIDIA_OPEN
+    return ARCHINSTALL_GFX_ALL_OPEN
+
+
+def plan_uses_nvidia_open(
+    plan: InstallPlan,
+    host_probe: HostProbe | None = None,
+) -> bool:
+    """True when the resolved graphics driver uses NVIDIA's open kernel module."""
+    return resolve_gfx_driver(plan, host_probe) == ARCHINSTALL_GFX_NVIDIA_OPEN
+
+
+def validate_plan(
+    plan: InstallPlan,
+    host_probe: HostProbe,
+    *,
+    require_network: bool = False,
+) -> list[ValidationIssue]:
     """Validate *plan* against *host_probe*, returning errors and warnings."""
     issues: list[ValidationIssue] = []
 
@@ -488,6 +593,26 @@ def validate_plan(plan: InstallPlan, host_probe: HostProbe) -> list[ValidationIs
 
     if plan.firmware not in ("uefi", "bios"):
         err("firmware", f"Unsupported firmware mode: {plan.firmware!r}.")
+
+    if plan.dual_boot_esp_strategy not in VALID_ESP_STRATEGIES:
+        err("dual_boot_esp_strategy", f"Unsupported dual-boot ESP strategy: {plan.dual_boot_esp_strategy!r}.")
+
+    if plan.gfx_driver not in VALID_GFX_DRIVERS:
+        err("gfx_driver", f"Unsupported graphics driver choice: {plan.gfx_driver!r}.")
+
+    # Hard pre-install network gate: refuse to touch or shrink any disk if offline without offline repo/mirrors.
+    if not host_probe.is_online and not host_probe.has_signed_repo and not plan.mirror_urls:
+        if require_network:
+            err(
+                "network",
+                "An active internet connection is required before modifying disks or installing 02_OS. "
+                "Connect to Wi-Fi or Ethernet first.",
+            )
+        elif not host_probe.is_simulated:
+            warn(
+                "network",
+                "Offline — connect to Wi-Fi or Ethernet before starting installation.",
+            )
 
     # Account & system validation
     u_err = validate_username(plan.username)
@@ -558,11 +683,22 @@ def validate_plan(plan: InstallPlan, host_probe: HostProbe) -> list[ValidationIs
             f"Disk {disk.dev_path} ({format_bytes(disk.size_bytes)}) is smaller than the recommended 24.0 GiB.",
         )
 
-    if host_probe.on_ac is False and host_probe.battery_percent is not None and host_probe.battery_percent < 30:
-        warn(
-            "power",
-            f"Battery is at {host_probe.battery_percent}% and unplugged. Connect AC power before installing.",
-        )
+    if host_probe.on_ac is False and host_probe.battery_percent is not None:
+        if (
+            plan.mode == "dual_boot"
+            and not plan.use_free_space
+            and host_probe.battery_percent < MIN_DUAL_BOOT_BATTERY_PCT
+        ):
+            err(
+                "power",
+                f"Connect AC power (or charge above {MIN_DUAL_BOOT_BATTERY_PCT}%) before resizing an "
+                f"existing OS partition (currently {host_probe.battery_percent}%).",
+            )
+        elif host_probe.battery_percent < 30:
+            warn(
+                "power",
+                f"Battery is at {host_probe.battery_percent}% and unplugged. Connect AC power before installing.",
+            )
 
     # Mode-specific storage checks
     if plan.mode == "erase":
@@ -571,23 +707,37 @@ def validate_plan(plan: InstallPlan, host_probe: HostProbe) -> list[ValidationIs
             warn("target_disk", f"Erasing {disk.dev_path} will permanently remove: {names}.")
 
     elif plan.mode == "dual_boot":
+        strategy = resolve_dual_boot_esp_strategy(plan, host_probe)
+        min_needed_bytes = dual_boot_min_required_bytes(plan, host_probe)
         if plan.firmware == "uefi":
             esp = _resolve_shared_esp(plan, disk)
-            if esp is None:
+            if strategy != "dedicated_esp":
+                if esp is None:
+                    err(
+                        "shared_esp_path",
+                        "Dual-boot in UEFI mode requires an existing FAT32 EFI System Partition on the target disk.",
+                    )
+                elif _is_live_path(esp.dev_path, host_probe):
+                    err("shared_esp_path", "Refusing to use a live ISO partition as the EFI System Partition.")
+        elif disk.pttype == "dos":
+            if len(disk.partitions) >= 4:
                 err(
-                    "shared_esp_path",
-                    "Dual-boot in UEFI mode requires an existing FAT32 EFI System Partition on the target disk.",
+                    "target_disk",
+                    "MBR disk already uses all 4 primary partition slots; free a slot or use Manual partitioning.",
                 )
-            elif _is_live_path(esp.dev_path, host_probe):
-                err("shared_esp_path", "Refusing to use a live ISO partition as the EFI System Partition.")
+            elif len(disk.partitions) == 3 and (plan.encrypt_luks or plan.filesystem == "btrfs"):
+                err(
+                    "target_disk",
+                    "MBR disk has only 1 primary partition slot left; choose unencrypted ext4 or free a partition slot.",
+                )
 
         if plan.use_free_space:
             free_region = disk.largest_free_region
             avail = plan.free_space_size_bytes or (free_region.size_bytes if free_region else 0)
-            if avail < MIN_ROOT_BYTES:
+            if avail < min_needed_bytes:
                 err(
                     "dual_boot_partition",
-                    f"Not enough unallocated space ({format_bytes(avail)}); need at least {format_bytes(MIN_ROOT_BYTES)}.",
+                    f"Not enough unallocated space ({format_bytes(avail)}); need at least {format_bytes(min_needed_bytes)}.",
                 )
         else:
             if not plan.dual_boot_partition:
@@ -609,10 +759,10 @@ def validate_plan(plan: InstallPlan, host_probe: HostProbe) -> list[ValidationIs
                     if plan.shrink_to_bytes >= part.size_bytes:
                         err("shrink_to_bytes", "New partition size must be smaller than the current size.")
                     freed = part.size_bytes - plan.shrink_to_bytes
-                    if freed < MIN_ROOT_BYTES:
+                    if freed < min_needed_bytes:
                         err(
                             "shrink_to_bytes",
-                            f"Dual-boot needs at least {format_bytes(MIN_ROOT_BYTES)} freed for 02_OS "
+                            f"Dual-boot needs at least {format_bytes(min_needed_bytes)} freed for 02_OS "
                             f"(currently {format_bytes(freed)}).",
                         )
                     min_used = (part.used_bytes or 0) + MIN_OS_HEADROOM_BYTES
@@ -649,6 +799,12 @@ def validate_plan(plan: InstallPlan, host_probe: HostProbe) -> list[ValidationIs
                 )
             elif esp.dev_path == plan.replace_partition:
                 err("shared_esp_path", "Shared EFI System Partition cannot be the same as the replaced root partition.")
+            elif not esp.esp_has_room_for_kernels:
+                warn(
+                    "shared_esp_path",
+                    f"Existing EFI System Partition {esp.dev_path} ({format_bytes(esp.size_bytes)}) "
+                    "is small for Linux kernels; consider Dual-Boot or Manual partitioning with a 1 GiB /boot XBOOTLDR partition.",
+                )
 
     elif plan.mode == "manual":
         _validate_manual_partitions(plan, disk, host_probe, err, warn)
@@ -815,6 +971,7 @@ def _make_root_modification(
     sector_size: int,
     filesystem: str,
     dev_path: str | None = None,
+    flags: list[str] | None = None,
 ) -> dict[str, Any]:
     is_btrfs = filesystem == "btrfs"
     return {
@@ -826,7 +983,7 @@ def _make_root_modification(
         "fs_type": filesystem,
         "mountpoint": None if is_btrfs else "/",
         "mount_options": ["compress=zstd"] if is_btrfs else [],
-        "flags": [],
+        "flags": list(flags or []),
         "dev_path": dev_path,
         "btrfs": _btrfs_subvolumes() if is_btrfs else [],
     }
@@ -838,12 +995,18 @@ def _make_preserved_esp_modification(
     size_bytes: int,
     sector_size: int,
     mountpoint: str = "/boot",
+    flags: list[str] | None = None,
 ) -> dict[str, Any]:
     """Emit a non-destructive shared ESP PartitionModification.
 
     In archinstall 4.5 (`ModificationStatus.EXIST`), `status: "existing"` mounts
     without formatting (`is_create_or_modify() == False`). `status: "modify"`
     WOULD format the partition and must NEVER be used on a shared ESP.
+
+    When mounting alongside a separate XBOOTLDR `/boot` partition (`mountpoint="/efi"`),
+    pass `flags=["esp"]` (without `"boot"`) so archinstall 4.5 distinguishes
+    `get_efi_partition()` (`/efi`) from `get_boot_partition()` (`/boot`) and
+    passes `--esp-path=/efi --boot-path=/boot` to `bootctl install`.
     """
     return {
         "obj_id": str(uuid.uuid4()),
@@ -854,7 +1017,7 @@ def _make_preserved_esp_modification(
         "fs_type": "fat32",
         "mountpoint": mountpoint,
         "mount_options": [],
-        "flags": ["boot", "esp"],
+        "flags": list(flags) if flags is not None else ["boot", "esp"],
         "dev_path": dev_path,
         "btrfs": [],
     }
@@ -901,21 +1064,22 @@ def build_archinstall_files(
             })
             root_start_mib = 1 + DEFAULT_ESP_SIZE_MIB
         else:
-            bios_id = make_id()
+            # archinstall 4.5 wipes BIOS disks as MBR and requires a mounted boot_partition with flag "boot".
+            boot_id = make_id()
             partitions_mod.append({
-                "obj_id": bios_id,
+                "obj_id": boot_id,
                 "status": "create",
                 "type": "primary",
                 "start": _size_obj(1, "MiB", sector_size),
-                "size": _size_obj(BIOS_GRUB_SIZE_MIB, "MiB", sector_size),
-                "fs_type": None,
-                "mountpoint": None,
+                "size": _size_obj(BIOS_BOOT_SIZE_MIB, "MiB", sector_size),
+                "fs_type": "ext4",
+                "mountpoint": "/boot",
                 "mount_options": [],
-                "flags": ["bios_grub"],
+                "flags": ["boot"],
                 "dev_path": None,
                 "btrfs": [],
             })
-            root_start_mib = 1 + BIOS_GRUB_SIZE_MIB
+            root_start_mib = 1 + BIOS_BOOT_SIZE_MIB
 
         root_size_mib = max(1024, disk_mib - root_start_mib - 1)
         partitions_mod.append(
@@ -934,18 +1098,37 @@ def build_archinstall_files(
 
     elif plan.mode == "dual_boot":
         wipe_disk = False
-        if plan.firmware == "uefi":
+        strategy = resolve_dual_boot_esp_strategy(plan, host_probe)
+        if plan.firmware == "uefi" and strategy in ("shared_boot", "xbootldr"):
             esp = _resolve_shared_esp(plan, disk)
             esp_path = esp.dev_path if esp else plan.shared_esp_path
             if not esp_path:
                 raise ValueError("Dual-boot UEFI plan missing shared_esp_path.")
             esp_start = esp.start_bytes if esp else (plan.shared_esp_start_bytes or 1 * MIB)
             esp_size = esp.size_bytes if esp else (plan.shared_esp_size_bytes or 512 * MIB)
-            mod_esp = _make_preserved_esp_modification(esp_path, esp_start, esp_size, sector_size)
+            if strategy == "xbootldr":
+                # Keep existing small ESP (e.g. 100 MiB Windows ESP) at /efi untouched.
+                mod_esp = _make_preserved_esp_modification(
+                    esp_path,
+                    esp_start,
+                    esp_size,
+                    sector_size,
+                    mountpoint="/efi",
+                    flags=["esp"],
+                )
+            else:
+                mod_esp = _make_preserved_esp_modification(
+                    esp_path,
+                    esp_start,
+                    esp_size,
+                    sector_size,
+                    mountpoint="/boot",
+                    flags=["boot", "esp"],
+                )
             mod_esp["obj_id"] = make_id()
             partitions_mod.append(mod_esp)
 
-        # Determine start & size of newly created 02_OS root partition strictly inside free bounds.
+        # Determine start & size of newly created 02_OS region strictly inside free bounds.
         if plan.free_space_start_bytes is not None and plan.free_space_size_bytes is not None:
             raw_end = plan.free_space_start_bytes + plan.free_space_size_bytes
             start_mib = max(1, (plan.free_space_start_bytes + MIB - 1) // MIB)
@@ -970,19 +1153,67 @@ def build_archinstall_files(
         else:
             raise ValueError("Dual-boot plan lacks free-space geometry or shrink target.")
 
-        if size_mib < 1024:
-            raise ValueError(f"Dual-boot free space is too small after 1 MiB alignment ({size_mib} MiB).")
+        needs_boot_part = dual_boot_needs_extra_boot_partition(plan, host_probe)
+        root_start_mib = start_mib
+        root_size_mib = size_mib
+        root_flags: list[str] = []
+
+        if needs_boot_part:
+            boot_size_mib = XBOOTLDR_SIZE_MIB if plan.firmware == "uefi" else BIOS_BOOT_SIZE_MIB
+            if size_mib < boot_size_mib + 1024:
+                raise ValueError(
+                    f"Dual-boot free space is too small after 1 MiB alignment ({size_mib} MiB) "
+                    f"to allocate {boot_size_mib} MiB /boot plus root."
+                )
+            boot_id = make_id()
+            if plan.firmware == "uefi":
+                boot_flags = ["boot", "bls_boot"] if strategy == "xbootldr" else ["boot", "esp"]
+                partitions_mod.append({
+                    "obj_id": boot_id,
+                    "status": "create",
+                    "type": "primary",
+                    "start": _size_obj(start_mib, "MiB", sector_size),
+                    "size": _size_obj(boot_size_mib, "MiB", sector_size),
+                    "fs_type": "fat32",
+                    "mountpoint": "/boot",
+                    "mount_options": [],
+                    "flags": boot_flags,
+                    "dev_path": None,
+                    "btrfs": [],
+                })
+            else:
+                partitions_mod.append({
+                    "obj_id": boot_id,
+                    "status": "create",
+                    "type": "primary",
+                    "start": _size_obj(start_mib, "MiB", sector_size),
+                    "size": _size_obj(boot_size_mib, "MiB", sector_size),
+                    "fs_type": "ext4",
+                    "mountpoint": "/boot",
+                    "mount_options": [],
+                    "flags": ["boot"],
+                    "dev_path": None,
+                    "btrfs": [],
+                })
+            root_start_mib = start_mib + boot_size_mib
+            root_size_mib = size_mib - boot_size_mib
+        else:
+            if size_mib < 1024:
+                raise ValueError(f"Dual-boot free space is too small after 1 MiB alignment ({size_mib} MiB).")
+            if plan.firmware == "bios":
+                root_flags = ["boot"]
 
         root_id = make_id()
         partitions_mod.append(
             _make_root_modification(
                 obj_id=root_id,
                 status="create",
-                start_val=start_mib,
-                size_val=size_mib,
+                start_val=root_start_mib,
+                size_val=root_size_mib,
                 unit="MiB",
                 sector_size=sector_size,
                 filesystem=plan.filesystem,
+                flags=root_flags,
             )
         )
         if plan.encrypt_luks:
@@ -1012,6 +1243,7 @@ def build_archinstall_files(
         rep_start = rep_part.start_bytes if rep_part else (plan.replace_partition_start_bytes or 0)
         rep_size = rep_part.size_bytes if rep_part else (plan.replace_partition_size_bytes or 0)
         root_id = make_id()
+        rep_flags = ["boot"] if (plan.firmware == "bios" and plan.filesystem != "btrfs") else []
         partitions_mod.append(
             _make_root_modification(
                 obj_id=root_id,
@@ -1022,6 +1254,7 @@ def build_archinstall_files(
                 sector_size=sector_size,
                 filesystem=plan.filesystem,
                 dev_path=rep_path,
+                flags=rep_flags,
             )
         )
         if plan.encrypt_luks:
@@ -1142,7 +1375,7 @@ def build_archinstall_files(
                 "details": ["GNOME"],
                 "custom_settings": {},
             },
-            "gfx_driver": "All open-source",
+            "gfx_driver": resolve_gfx_driver(plan, host_probe),
             "greeter": "gdm",
         },
         "network_config": {
@@ -1241,8 +1474,8 @@ def describe_actions(plan: InstallPlan, host_probe: HostProbe | None = None) -> 
                 ActionSummary(
                     badge="CREATE",
                     severity="info",
-                    target=f"{plan.target_disk} (BIOS boot)",
-                    description=f"Create {BIOS_GRUB_SIZE_MIB} MiB unformatted bios_grub partition for GRUB.",
+                    target=f"{plan.target_disk} (/boot)",
+                    description=f"Create {BIOS_BOOT_SIZE_MIB} MiB ext4 /boot partition for GRUB (MBR).",
                 )
             )
         fs_desc = (
@@ -1260,25 +1493,74 @@ def describe_actions(plan: InstallPlan, host_probe: HostProbe | None = None) -> 
         )
 
     elif plan.mode == "dual_boot":
-        if plan.firmware == "uefi" and plan.shared_esp_path:
+        strategy = resolve_dual_boot_esp_strategy(plan, host_probe)
+        needs_boot = dual_boot_needs_extra_boot_partition(plan, host_probe)
+        if plan.firmware == "uefi":
+            if strategy == "xbootldr" and plan.shared_esp_path:
+                actions.append(
+                    ActionSummary(
+                        badge="KEEP",
+                        severity="info",
+                        target=plan.shared_esp_path,
+                        description=(
+                            "Reuse existing EFI System Partition at /efi WITHOUT formatting "
+                            "(only ~300 KiB used for systemd-boot; existing bootloaders stay intact)."
+                        ),
+                    )
+                )
+                actions.append(
+                    ActionSummary(
+                        badge="CREATE",
+                        severity="info",
+                        target=f"{plan.target_disk} (/boot XBOOTLDR)",
+                        description=(
+                            f"Create {XBOOTLDR_SIZE_MIB} MiB FAT32 XBOOTLDR /boot partition in freed space "
+                            "for 02_OS kernels & initramfs (avoids filling a 100–260 MiB Windows ESP)."
+                        ),
+                    )
+                )
+            elif strategy == "dedicated_esp":
+                actions.append(
+                    ActionSummary(
+                        badge="CREATE",
+                        severity="info",
+                        target=f"{plan.target_disk} (/boot ESP)",
+                        description=(
+                            f"Create standalone {XBOOTLDR_SIZE_MIB} MiB FAT32 EFI partition at /boot "
+                            "(existing OS ESP untouched; use your firmware boot menu key to switch OSes)."
+                        ),
+                    )
+                )
+            elif plan.shared_esp_path:
+                actions.append(
+                    ActionSummary(
+                        badge="KEEP",
+                        severity="info",
+                        target=plan.shared_esp_path,
+                        description="Reuse existing EFI System Partition mounted at /boot WITHOUT formatting.",
+                    )
+                )
+        elif needs_boot:
             actions.append(
                 ActionSummary(
-                    badge="KEEP",
+                    badge="CREATE",
                     severity="info",
-                    target=plan.shared_esp_path,
-                    description="Reuse existing EFI System Partition mounted at /boot WITHOUT formatting.",
+                    target=f"{plan.target_disk} (/boot)",
+                    description=f"Create {BIOS_BOOT_SIZE_MIB} MiB ext4 /boot partition for GRUB dual-boot.",
                 )
             )
+        boot_overhead = (XBOOTLDR_SIZE_MIB * MIB) if needs_boot else 0
         if plan.use_free_space:
             avail = plan.free_space_size_bytes or (
                 disk.largest_free_region.size_bytes if disk and disk.largest_free_region else 0
             )
+            root_avail = max(0, avail - boot_overhead)
             actions.append(
                 ActionSummary(
                     badge="CREATE",
                     severity="info",
                     target=plan.target_disk,
-                    description=f"Create new {plan.filesystem} root (/) partition in {format_bytes(avail)} unallocated space.",
+                    description=f"Create new {plan.filesystem} root (/) partition in {format_bytes(root_avail)} unallocated space.",
                 )
             )
         elif plan.dual_boot_partition:
@@ -1290,6 +1572,7 @@ def describe_actions(plan: InstallPlan, host_probe: HostProbe | None = None) -> 
             old_size = part.size_bytes if part else 0
             new_size = plan.shrink_to_bytes or old_size
             freed = max(0, old_size - new_size)
+            root_freed = max(0, freed - boot_overhead)
             actions.append(
                 ActionSummary(
                     badge="RESIZE",
@@ -1306,7 +1589,7 @@ def describe_actions(plan: InstallPlan, host_probe: HostProbe | None = None) -> 
                     badge="CREATE",
                     severity="info",
                     target=f"{plan.target_disk} (/)",
-                    description=f"Create new {plan.filesystem} root (/) partition in freed {format_bytes(freed)}.",
+                    description=f"Create new {plan.filesystem} root (/) partition in freed {format_bytes(root_freed)}.",
                 )
             )
 
@@ -1380,13 +1663,34 @@ def describe_actions(plan: InstallPlan, host_probe: HostProbe | None = None) -> 
             )
         )
 
+    if plan_uses_nvidia_open(plan, host_probe):
+        actions.append(
+            ActionSummary(
+                badge="INFO",
+                severity="info",
+                target="Graphics Driver",
+                description="Install NVIDIA open kernel module (Turing+) with nvidia_drm.modeset=1 for Wayland.",
+            )
+        )
+
+    if host_probe is not None and any(o.kind == "windows" for o in host_probe.all_detected_oses):
+        actions.append(
+            ActionSummary(
+                badge="INFO",
+                severity="info",
+                target="Hardware Clock (RTC)",
+                description="Configure /etc/adjtime to LOCAL time so Windows and 02_OS clocks stay synchronized.",
+            )
+        )
+
     timeout = plan.resolved_bootloader_timeout()
     loader_name = "systemd-boot (UEFI)" if plan.firmware == "uefi" else "GRUB (BIOS)"
-    timeout_note = (
-        f"{timeout}s boot menu timeout (existing OS detected)"
-        if timeout > 0
-        else "0s seamless boot (hold Space to show boot menu)"
-    )
+    if plan.firmware == "bios" and plan.existing_os_detected:
+        timeout_note = f"{timeout}s boot menu timeout with os-prober for existing OS detection"
+    elif timeout > 0:
+        timeout_note = f"{timeout}s boot menu timeout (existing OS detected)"
+    else:
+        timeout_note = "0s seamless boot (hold Space to show boot menu)"
     actions.append(
         ActionSummary(
             badge="BOOT",

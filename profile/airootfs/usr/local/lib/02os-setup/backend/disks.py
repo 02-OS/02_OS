@@ -19,10 +19,14 @@ GIB = 1024**3
 MIN_DISK_BYTES = 16 * GIB
 RECOMMENDED_DISK_BYTES = 24 * GIB
 MIN_ESP_BYTES = 100 * MIB
+MIN_SHARED_ESP_TOTAL_BYTES = 450 * MIB
+MIN_SHARED_ESP_FREE_BYTES = 300 * MIB
+XBOOTLDR_SIZE_MIB = 1024
 MIN_FREE_REGION_BYTES = 16 * GIB
 
 # Standard GPT partition type GUIDs (lowercase).
 GPT_ESP_GUID = "c12a7328-f81f-11d2-ba4b-00a0c93ec93b"
+GPT_XBOOTLDR_GUID = "bc13c2ff-59e6-4262-a352-b275fd6f7172"
 GPT_BIOS_BOOT_GUID = "21686148-6449-6e6f-744e-656564454649"
 GPT_SWAP_GUID = "0657fd6d-a4ab-43c4-84e5-0933c84b4f22"
 GPT_MICROSOFT_RECOVERY_GUID = "de94bba4-06d1-4d40-a16a-bfd50179d6ac"
@@ -112,6 +116,7 @@ class PartitionInfo:
     is_readonly: bool = False
     flags: list[str] = field(default_factory=list)
     used_bytes: int | None = None
+    free_bytes: int | None = None
     detected_os: str | None = None
     resizable: bool = False
     resize_block_reason: str | None = None
@@ -131,6 +136,19 @@ class PartitionInfo:
     @property
     def is_mounted(self) -> bool:
         return bool([m for m in self.mountpoints if m])
+
+    @property
+    def esp_has_room_for_kernels(self) -> bool:
+        """True if this ESP has enough total and free space to hold 02_OS kernels at /boot."""
+        if not self.is_esp:
+            return False
+        if self.size_bytes < MIN_SHARED_ESP_TOTAL_BYTES:
+            return False
+        if self.free_bytes is not None:
+            return self.free_bytes >= MIN_SHARED_ESP_FREE_BYTES
+        if self.used_bytes is not None:
+            return max(0, self.size_bytes - self.used_bytes) >= MIN_SHARED_ESP_FREE_BYTES
+        return True
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -158,6 +176,7 @@ class PartitionInfo:
             is_readonly=bool(data.get("is_readonly", False)),
             flags=list(data.get("flags") or []),
             used_bytes=data.get("used_bytes"),
+            free_bytes=data.get("free_bytes"),
             detected_os=data.get("detected_os"),
             resizable=bool(data.get("resizable", False)),
             resize_block_reason=data.get("resize_block_reason"),
@@ -262,10 +281,19 @@ class HostProbe:
     network_connectivity: str = "unknown"
     has_signed_repo: bool = False
     is_simulated: bool = False
+    vmd_or_raid_detected: bool = False
+    gpu_vendor: str = "unknown"  # "nvidia" | "amd" | "intel" | "vm" | "unknown"
+    nvidia_detected: bool = False
+    nvidia_turing_plus: bool = False
+    gpu_summary: str = ""
 
     @property
     def is_online(self) -> bool:
         return self.network_connectivity in ("full", "limited") or self.network_state.startswith("connected")
+
+    @property
+    def has_bitlocker(self) -> bool:
+        return any(p.is_bitlocker for d in self.disks for p in d.partitions)
 
     @property
     def all_detected_oses(self) -> list[DetectedOS]:
@@ -299,6 +327,11 @@ class HostProbe:
             "network_connectivity": self.network_connectivity,
             "has_signed_repo": self.has_signed_repo,
             "is_simulated": self.is_simulated,
+            "vmd_or_raid_detected": self.vmd_or_raid_detected,
+            "gpu_vendor": self.gpu_vendor,
+            "nvidia_detected": self.nvidia_detected,
+            "nvidia_turing_plus": self.nvidia_turing_plus,
+            "gpu_summary": self.gpu_summary,
         }
 
     @classmethod
@@ -314,6 +347,11 @@ class HostProbe:
             network_connectivity=str(data.get("network_connectivity", "unknown")),
             has_signed_repo=bool(data.get("has_signed_repo", False)),
             is_simulated=bool(data.get("is_simulated", False)),
+            vmd_or_raid_detected=bool(data.get("vmd_or_raid_detected", False)),
+            gpu_vendor=str(data.get("gpu_vendor", "unknown")),
+            nvidia_detected=bool(data.get("nvidia_detected", False)),
+            nvidia_turing_plus=bool(data.get("nvidia_turing_plus", False)),
+            gpu_summary=str(data.get("gpu_summary", "")),
         )
 
 
@@ -498,6 +536,7 @@ def parse_lsblk_json(
     blkid_map: dict[str, dict[str, str]] | None = None,
     active_swaps: set[str] | None = None,
     os_by_partition: dict[str, DetectedOS] | None = None,
+    esp_free_bytes: dict[str, int] | None = None,
     min_disk_bytes: int = MIN_DISK_BYTES,
 ) -> tuple[list[DiskInfo], list[DiskInfo]]:
     """Pure parser converting `lsblk --json --bytes --paths` output into (eligible, excluded) disks.
@@ -524,6 +563,7 @@ def parse_lsblk_json(
     blkid = blkid_map or {}
     swaps = active_swaps or set()
     os_parts = os_by_partition or {}
+    esp_free = esp_free_bytes or {}
 
     # Walk pkname references across the JSON tree so passing only a partition like /dev/sdb1
     # in live_devices automatically marks parent /dev/sdb as live too!
@@ -639,6 +679,10 @@ def parse_lsblk_json(
             p_size = _as_int(p_raw.get("size"), 0)
             p_used_raw = p_raw.get("fsused")
             p_used = _as_int(p_used_raw) if p_used_raw not in (None, "") else None
+            p_avail_raw = p_raw.get("fsavail")
+            p_free: int | None = esp_free.get(p_path)
+            if p_free is None and p_avail_raw not in (None, ""):
+                p_free = _as_int(p_avail_raw)
 
             p_live = is_live or (p_path in expanded_live) or any(
                 m.startswith("/run/archiso") for m in clean_mounts
@@ -681,6 +725,7 @@ def parse_lsblk_json(
                 is_readonly=readonly or _as_bool(p_raw.get("ro")),
                 flags=flags,
                 used_bytes=p_used,
+                free_bytes=p_free,
                 detected_os=p_os_label,
             )
             pinfo.resizable, pinfo.resize_block_reason = _evaluate_resizability(pinfo)
@@ -1012,6 +1057,119 @@ def _probe_mounted_or_temp_ro(
             pass
 
 
+def parse_lspci_hardware(text: str) -> dict[str, Any]:
+    """Parse `lspci -nn` output for Intel VMD/RAID storage controllers and GPU vendors.
+
+    Detects:
+      - Intel VMD / RAID storage controllers (PCI class 0104 or Intel VMD/RST IDs).
+      - PCI display controllers (classes 0300, 0302, 0380) and distinguishes
+        NVIDIA Turing+ (open kernel module capable, device ID >= 0x1e00) from
+        legacy pre-Turing NVIDIA, AMD, Intel, and virtual GPUs.
+    """
+    vmd_or_raid = False
+    gpus: list[tuple[str, str, bool]] = []  # (vendor, summary, nvidia_turing_plus)
+    intel_vmd_ids = frozenset({"9a0b", "467f", "a77f", "7d0b", "282a", "2822"})
+
+    for raw in text.splitlines():
+        line = raw.strip()
+        if not line:
+            continue
+        lower = line.lower()
+
+        # PCI class code appears in brackets before the colon, e.g. `VGA compatible controller [0300]:`
+        cls_match = re.search(r"\[([0-9a-f]{4})\]:", lower)
+        pci_class = cls_match.group(1) if cls_match else ""
+        # Vendor:Device ID appears in brackets at the end of the description, e.g. `[10de:2684]`
+        id_match = re.search(r"\[([0-9a-f]{4}):([0-9a-f]{4})\]", lower)
+        vendor_id = id_match.group(1) if id_match else ""
+        device_id = id_match.group(2) if id_match else ""
+
+        if pci_class == "0104" or (
+            vendor_id == "8086"
+            and (
+                device_id in intel_vmd_ids
+                or "volume management device" in lower
+                or "rapid storage" in lower
+                or ("raid" in lower and ("storage" in lower or "sata" in lower or "nvme" in lower))
+            )
+        ):
+            vmd_or_raid = True
+
+        if pci_class in ("0300", "0302", "0380"):
+            desc = line.split(":", 2)[-1].strip() if ":" in line else line
+            # Strip trailing `(rev xx)` and `[vvvv:dddd]` for clean human summary.
+            clean_desc = re.sub(r"\s*\(rev [^)]+\)\s*$", "", desc)
+            clean_desc = re.sub(r"\s*\[[0-9a-fA-F]{4}:[0-9a-fA-F]{4}\]\s*", " ", clean_desc).strip()
+            if vendor_id == "10de" or (not vendor_id and "nvidia" in lower):
+                turing_plus = False
+                if device_id:
+                    try:
+                        turing_plus = int(device_id, 16) >= 0x1E00
+                    except ValueError:
+                        turing_plus = False
+                if not turing_plus and re.search(
+                    r"\b(?:rtx|gtx\s*16|tu1\d\d|ga1\d\d|ad1\d\d|gb[12]\d\d|l40|l4|h100|h200|a100|a40|a10|t4|t1000|t600|t400)\b",
+                    lower,
+                ):
+                    turing_plus = True
+                gpus.append(("nvidia", clean_desc or "NVIDIA GPU", turing_plus))
+            elif vendor_id == "1002" or (not vendor_id and re.search(r"\b(?:amd|ati|radeon)\b", lower)):
+                gpus.append(("amd", clean_desc or "AMD GPU", False))
+            elif vendor_id == "8086" or (not vendor_id and re.search(r"\bintel\b", lower)):
+                gpus.append(("intel", clean_desc or "Intel Graphics", False))
+            elif vendor_id in ("1af4", "1234", "15ad", "80ee") or any(
+                k in lower for k in ("virtio", "qxl", "bochs", "vmware", "virtualbox")
+            ):
+                gpus.append(("vm", clean_desc or "Virtual Display", False))
+            else:
+                gpus.append(("unknown", clean_desc or "Display Controller", False))
+
+    nvidia_gpus = [g for g in gpus if g[0] == "nvidia"]
+    nvidia_detected = bool(nvidia_gpus)
+    nvidia_turing_plus = any(g[2] for g in nvidia_gpus)
+    if nvidia_detected:
+        gpu_vendor = "nvidia"
+    elif gpus:
+        gpu_vendor = gpus[0][0]
+    else:
+        gpu_vendor = "unknown"
+    gpu_summary = " + ".join(g[1] for g in gpus)
+
+    return {
+        "vmd_or_raid_detected": vmd_or_raid,
+        "gpu_vendor": gpu_vendor,
+        "nvidia_detected": nvidia_detected,
+        "nvidia_turing_plus": nvidia_turing_plus,
+        "gpu_summary": gpu_summary,
+    }
+
+
+def probe_pci_hardware() -> dict[str, Any]:
+    """Query `lspci -nn` to detect Intel VMD/RAID storage controllers and GPUs."""
+    default = {
+        "vmd_or_raid_detected": False,
+        "gpu_vendor": "unknown",
+        "nvidia_detected": False,
+        "nvidia_turing_plus": False,
+        "gpu_summary": "",
+    }
+    if not shutil.which("lspci"):
+        return default
+    try:
+        proc = subprocess.run(
+            ["lspci", "-nn"],
+            text=True,
+            capture_output=True,
+            check=False,
+            timeout=5,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return default
+    if proc.returncode != 0 or not proc.stdout.strip():
+        return default
+    return parse_lspci_hardware(proc.stdout)
+
+
 def probe_host(
     inspect_filesystems: bool = True,
     min_disk_bytes: int = MIN_DISK_BYTES,
@@ -1023,10 +1181,11 @@ def probe_host(
     on_ac, battery_percent = probe_power_status()
     net_state, net_conn = probe_network_status()
     has_signed = SIGNED_REPO_RELEASE.is_file()
+    pci_hw = probe_pci_hardware()
 
     columns = (
         "NAME,PKNAME,TYPE,SIZE,MODEL,TRAN,SERIAL,PTTYPE,RM,RO,"
-        "FSTYPE,LABEL,PARTLABEL,PARTTYPE,PARTFLAGS,PARTN,START,FSUSED,UUID,MOUNTPOINTS,LOG-SEC"
+        "FSTYPE,LABEL,PARTLABEL,PARTTYPE,PARTFLAGS,PARTN,START,FSUSED,FSAVAIL,UUID,MOUNTPOINTS,LOG-SEC"
     )
     lsblk_data: dict[str, Any] = {"blockdevices": []}
     if shutil.which("lsblk"):
@@ -1062,6 +1221,7 @@ def probe_host(
     )
 
     efi_entries: dict[str, list[DetectedOS]] = {}
+    esp_free_bytes: dict[str, int] = {}
     os_by_partition: dict[str, DetectedOS] = {}
     if inspect_filesystems:
         for disk in eligible:
@@ -1069,14 +1229,28 @@ def probe_host(
                 if part.is_live or part.is_bitlocker or part.is_luks:
                     continue
                 if part.is_esp:
-                    found = _probe_mounted_or_temp_ro(
+                    def _inspect_esp_and_space(root: Path, dp: str = part.dev_path) -> tuple[list[DetectedOS], int | None]:
+                        entries = inspect_esp_directory(root, dp)
+                        free_b: int | None = None
+                        try:
+                            st = os.statvfs(root)
+                            free_b = int(st.f_bavail) * int(st.f_frsize)
+                        except OSError:
+                            free_b = None
+                        return entries, free_b
+
+                    esp_res = _probe_mounted_or_temp_ro(
                         part.dev_path,
                         part.mountpoints,
                         "fat32",
-                        lambda root, dp=part.dev_path: inspect_esp_directory(root, dp),
+                        _inspect_esp_and_space,
                     )
-                    if found:
-                        efi_entries[part.dev_path] = found
+                    if esp_res is not None:
+                        found, free_b = esp_res
+                        if found:
+                            efi_entries[part.dev_path] = found
+                        if free_b is not None:
+                            esp_free_bytes[part.dev_path] = free_b
                 elif part.fs_type in LINUX_OS_PROBE_FS_TYPES and part.size_bytes >= 4 * GIB:
                     def _read_linux_os(root: Path, dp: str = part.dev_path) -> DetectedOS | None:
                         for rel in ("etc/os-release", "usr/lib/os-release", "@/etc/os-release"):
@@ -1106,6 +1280,7 @@ def probe_host(
         blkid_map=blkid_map,
         active_swaps=swaps,
         os_by_partition=os_by_partition,
+        esp_free_bytes=esp_free_bytes,
         min_disk_bytes=min_disk_bytes,
     )
 
@@ -1120,6 +1295,11 @@ def probe_host(
         network_connectivity=net_conn,
         has_signed_repo=has_signed,
         is_simulated=False,
+        vmd_or_raid_detected=pci_hw["vmd_or_raid_detected"],
+        gpu_vendor=pci_hw["gpu_vendor"],
+        nvidia_detected=pci_hw["nvidia_detected"],
+        nvidia_turing_plus=pci_hw["nvidia_turing_plus"],
+        gpu_summary=pci_hw["gpu_summary"],
     )
 
 
@@ -1138,6 +1318,7 @@ def build_simulated_host_probe() -> HostProbe:
         flags=["boot", "esp"],
         is_esp=True,
         used_bytes=96 * MIB,
+        free_bytes=416 * MIB,
         resizable=False,
         resize_block_reason="EFI System Partition should be kept intact.",
     )

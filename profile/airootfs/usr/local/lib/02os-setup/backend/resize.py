@@ -138,10 +138,12 @@ def preflight_shrink(
     runner: Runner = _default_run,
     which: Callable[[str], str | None] = shutil.which,
     allow_mounted: bool = False,
+    min_freed_bytes: int = MIN_ROOT_BYTES,
 ) -> ResizePreflightResult:
     """Run strictly read-only checks verifying *partition* can be shrunk to *target_new_bytes*."""
     fs = (partition.fs_type or "").lower()
     warnings: list[str] = []
+    min_freed = max(MIN_ROOT_BYTES, int(min_freed_bytes))
 
     def fail(msg: str, min_fs: int | None = None, min_safe: int | None = None) -> ResizePreflightResult:
         return ResizePreflightResult(
@@ -152,7 +154,7 @@ def preflight_shrink(
             target_new_bytes=target_new_bytes,
             min_fs_bytes=min_fs,
             min_safe_bytes=min_safe,
-            max_safe_bytes=max(0, partition.size_bytes - MIN_ROOT_BYTES),
+            max_safe_bytes=max(0, partition.size_bytes - min_freed),
             freed_bytes=max(0, partition.size_bytes - target_new_bytes),
             error=msg,
             warnings=warnings,
@@ -181,10 +183,10 @@ def preflight_shrink(
     if target_new_bytes >= partition.size_bytes:
         return fail("Target size must be smaller than the current partition size.")
     freed = partition.size_bytes - target_new_bytes
-    if freed < MIN_ROOT_BYTES:
+    if freed < min_freed:
         return fail(
             f"Shrinking would only free {format_bytes(freed)}; at least "
-            f"{format_bytes(MIN_ROOT_BYTES)} is required for 02_OS."
+            f"{format_bytes(min_freed)} is required for 02_OS."
         )
     if freed < RECOMMENDED_ROOT_BYTES:
         warnings.append(
@@ -271,13 +273,13 @@ def preflight_shrink(
         return fail(f"Filesystem '{partition.fs_type or 'unknown'}' does not support safe shrinking.")
 
     min_safe_bytes = _align_up_mib(min_fs_bytes + MIN_OS_HEADROOM_BYTES + FS_SAFETY_MARGIN_BYTES)
-    max_safe_bytes = _align_down_mib(partition.size_bytes - MIN_ROOT_BYTES)
+    max_safe_bytes = _align_down_mib(partition.size_bytes - min_freed)
 
     if min_safe_bytes > max_safe_bytes:
         return fail(
             f"Not enough free space inside {partition.dev_path} to keep "
             f"{format_bytes(MIN_OS_HEADROOM_BYTES)} headroom and free "
-            f"{format_bytes(MIN_ROOT_BYTES)} for 02_OS.",
+            f"{format_bytes(min_freed)} for 02_OS.",
             min_fs=min_fs_bytes,
             min_safe=min_safe_bytes,
         )
@@ -322,6 +324,7 @@ def execute_shrink(
     *,
     runner: Runner = _default_run,
     which: Callable[[str], str | None] = shutil.which,
+    min_freed_bytes: int = MIN_ROOT_BYTES,
 ) -> tuple[int, int]:
     """Shrink *partition* filesystem and partition table entry to *new_size_bytes*.
 
@@ -336,7 +339,13 @@ def execute_shrink(
         _unmount_safely(partition, emit_log, runner)
         partition = PartitionInfo(**{**partition.to_dict(), "mountpoints": []})
 
-    preflight = preflight_shrink(partition, aligned_new_bytes, runner=runner, which=which)
+    preflight = preflight_shrink(
+        partition,
+        aligned_new_bytes,
+        runner=runner,
+        which=which,
+        min_freed_bytes=min_freed_bytes,
+    )
     if not preflight.ok:
         raise RuntimeError(f"Resize preflight refused: {preflight.error}")
 

@@ -17,6 +17,9 @@ INSTALLED_PACKAGES = "/usr/local/share/02os/installed-packages.txt"
 # does not read this list.
 DEVELOPER_PACKAGES = "/usr/local/share/02os/developer-packages.txt"
 DEVELOPER_FLAG = "O2OS_DEVELOPER"
+NVIDIA_MODESET_FLAG = "O2OS_NVIDIA_MODESET"
+BIOS_DUALBOOT_FLAG = "O2OS_BIOS_DUALBOOT"
+XBOOTLDR_GUID = "bc13c2ff-59e6-4262-a352-b275fd6f7172"
 SIGNED_REPOSITORY = "/usr/local/share/02os/signed-repo/release.json"
 
 
@@ -40,6 +43,18 @@ def _developer_selected():
     import os
 
     return os.environ.get(DEVELOPER_FLAG) == "1"
+
+
+def _nvidia_modeset_selected():
+    import os
+
+    return os.environ.get(NVIDIA_MODESET_FLAG) == "1"
+
+
+def _bios_dualboot_selected():
+    import os
+
+    return os.environ.get(BIOS_DUALBOOT_FLAG) == "1"
 
 
 def _has_entry(path):
@@ -163,14 +178,17 @@ class Plugin:
                 raise RuntimeError("Unsupported initramfs encryption hook ordering")
         hooks.insert(insert_at, "plymouth")
         installation._hooks = hooks
-        for parameter in (
+        desired_params = [
             "quiet",
             "splash",
             "loglevel=3",
             "rd.systemd.show_status=auto",
             "rd.udev.log_level=3",
             "vt.global_cursor_default=0",
-        ):
+        ]
+        if _nvidia_modeset_selected():
+            desired_params.append("nvidia_drm.modeset=1")
+        for parameter in desired_params:
             key = parameter.split("=", 1)[0]
             if not any(existing == parameter or (("=" in parameter) and existing.startswith(key + "="))
                        for existing in parameters):
@@ -254,6 +272,7 @@ class Plugin:
 
         def add_bootloader(_installation, bootloader, uki_enabled=False,
                            bootloader_removable=False, plymouth=None):
+            self._ensure_xbootldr_guid(_installation)
             result = original(bootloader, uki_enabled, bootloader_removable, plymouth)
             self._rename_os_titles(_installation, uki_enabled, bootloader_removable)
             return result
@@ -261,6 +280,57 @@ class Plugin:
         installation._add_efistub_bootloader = MethodType(_add_02os_efistub_bootloader, installation)
         installation.add_bootloader = MethodType(add_bootloader, installation)
         installation._02os_boot_branding = True
+
+    def _ensure_xbootldr_guid(self, installation):
+        """When /boot and /efi are distinct GPT partitions, ensure /boot has the XBOOTLDR type GUID."""
+        from pathlib import Path
+        import re
+        import shutil
+        import subprocess
+
+        get_boot = getattr(installation, "_get_boot_partition", None)
+        get_efi = getattr(installation, "_get_efi_partition", None)
+        if not callable(get_boot) or not callable(get_efi):
+            return
+        boot = get_boot()
+        efi = get_efi()
+        if boot is None or efi is None:
+            return
+        boot_dev = getattr(boot, "dev_path", None)
+        efi_dev = getattr(efi, "dev_path", None)
+        if not boot_dev or not efi_dev or str(boot_dev) == str(efi_dev):
+            return
+        dev_str = str(boot_dev)
+        if not Path(dev_str).exists() or not shutil.which("lsblk"):
+            return
+        cur = subprocess.run(
+            ["lsblk", "-no", "PARTTYPE,PKNAME,PARTN", "-p", dev_str],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=10,
+        )
+        if cur.returncode != 0 or not cur.stdout.strip():
+            return
+        fields = cur.stdout.strip().splitlines()[0].split()
+        if not fields:
+            return
+        parttype = fields[0].strip().lower()
+        if parttype == XBOOTLDR_GUID:
+            return
+        if len(fields) >= 3 and shutil.which("sfdisk"):
+            parent = fields[1].strip()
+            partn = fields[2].strip()
+            if re.fullmatch(r"[0-9]+", partn):
+                subprocess.run(
+                    ["sfdisk", "--part-type", parent, partn, XBOOTLDR_GUID],
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                    timeout=15,
+                )
+                if shutil.which("udevadm"):
+                    subprocess.run(["udevadm", "settle"], capture_output=True, check=False, timeout=15)
 
     def _rename_os_titles(self, installation, uki_enabled=False, bootloader_removable=False):
         from pathlib import Path
@@ -281,7 +351,9 @@ class Plugin:
             candidates = [entries / f"{installation.init_time}_{kernel}.conf"
                           for kernel in installation.kernels]
         elif selected == "grub":
-            candidates = [root / (boot.mountpoint or Path("/boot")).relative_to("/") / "grub/grub.cfg"]
+            boot_mp = getattr(boot, "mountpoint", None) or Path("/boot")
+            grub_cfg = (root / "boot/grub/grub.cfg") if boot_mp == Path("/") else (root / boot_mp.relative_to("/") / "grub/grub.cfg")
+            candidates = [grub_cfg]
         elif selected == "limine":
             if efi is not None:
                 directory = "BOOT" if bootloader_removable else "arch-limine"
@@ -331,6 +403,8 @@ class Plugin:
             for name in extra:
                 if name not in packages:
                     packages.append(name)
+        if _bios_dualboot_selected() and "os-prober" not in packages:
+            packages.append("os-prober")
         add(packages)
 
     def _ensure_hardware_defaults(self, installation):

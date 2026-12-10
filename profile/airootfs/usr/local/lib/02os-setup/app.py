@@ -145,7 +145,12 @@ def launch_gui(start_page: str = "welcome", dry_run: bool = False) -> int:
         probe_host,
         probe_network_status,
     )
-    from backend.plan import InstallPlan, build_archinstall_files, validate_plan
+    from backend.plan import (
+        InstallPlan,
+        build_archinstall_files,
+        dual_boot_min_required_bytes,
+        validate_plan,
+    )
     from backend.redactor import SecretRedactor
     from data import detect_local_timezone
     from pages import (
@@ -231,7 +236,12 @@ def launch_gui(start_page: str = "welcome", dry_run: bool = False) -> int:
                 on_preflight_resize=self._run_preflight_resize,
             )
             self._account_page = AccountPage(self._plan, on_change=self._sync_footer)
-            self._review_page = ReviewPage(self._plan, on_confirm_changed=self._sync_footer)
+            self._review_page = ReviewPage(
+                self._plan,
+                on_confirm_changed=self._sync_footer,
+                on_preflight_resize=self._run_preflight_resize,
+                on_refresh_network=self._refresh_network,
+            )
             self._installing_page = InstallingPage(
                 on_back_to_review=lambda: self._go_to("review"),
                 on_retry=self._start_install,
@@ -290,7 +300,7 @@ def launch_gui(start_page: str = "welcome", dry_run: bool = False) -> int:
             self._timezone_page.sync_probe(probe)
             self._disk_page.sync_probe(probe)
             if self._current_page == "review":
-                self._review_page.refresh(probe)
+                self._review_page.refresh(probe, verified_shrink=self._disk_page.verified_shrink_key)
             self._sync_footer()
 
         def _refresh_network(self) -> None:
@@ -302,6 +312,7 @@ def launch_gui(start_page: str = "welcome", dry_run: bool = False) -> int:
             self._probe.network_connectivity = conn
             self._welcome_page.sync_probe(self._probe)
             self._timezone_page.sync_probe(self._probe)
+            self._disk_page.sync_probe(self._probe)
             self._show_toast("Network status updated.")
 
         def _refresh_probe_async(self, deep: bool = False) -> None:
@@ -336,10 +347,16 @@ def launch_gui(start_page: str = "welcome", dry_run: bool = False) -> int:
                 GLib.timeout_add(350, _sim)
                 return
 
+            min_freed = dual_boot_min_required_bytes(self._plan, self._probe)
+
             def _worker() -> None:
                 res = _run_helper_request(
                     "preflight_resize",
-                    {"dev_path": dev_path, "target_new_bytes": int(target_new_bytes)},
+                    {
+                        "dev_path": dev_path,
+                        "target_new_bytes": int(target_new_bytes),
+                        "min_freed_bytes": int(min_freed),
+                    },
                     use_pkexec=True,
                 )
                 ok = bool(res.get("ok"))
@@ -360,7 +377,7 @@ def launch_gui(start_page: str = "welcome", dry_run: bool = False) -> int:
                 self._deep_probed = True
                 self._refresh_probe_async(deep=True)
             elif name == "review":
-                self._review_page.refresh(self._probe)
+                self._review_page.refresh(self._probe, verified_shrink=self._disk_page.verified_shrink_key)
 
             self._stack.set_visible_child_name(name)
             in_wizard = name in WIZARD_ORDER
@@ -401,7 +418,7 @@ def launch_gui(start_page: str = "welcome", dry_run: bool = False) -> int:
                 ok = self._review_page.is_confirmed()
                 self._next_btn.set_sensitive(ok)
                 if not ok:
-                    self._footer_hint.set_label("Confirm the changes above to enable installation.")
+                    self._footer_hint.set_label(self._review_page.blocking_hint())
             else:
                 self._next_btn.set_label("Continue")
                 self._next_btn.set_sensitive(True)

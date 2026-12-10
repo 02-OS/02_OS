@@ -42,6 +42,9 @@ FORBIDDEN_TARGET_PATHS = (
     "usr/local/bin/02os-install",
     "usr/share/applications/02os-install.desktop",
     "etc/xdg/autostart/02os-setup-welcome.desktop",
+    "etc/sudoers.d/01-live",
+    "etc/polkit-1/rules.d/10-live-power.rules",
+    "usr/share/polkit-1/actions/xyz.o2os.Setup.policy",
 )
 
 
@@ -67,6 +70,9 @@ from backend.ipc import (  # noqa: E402
 from backend.plan import (  # noqa: E402
     InstallPlan,
     build_archinstall_files,
+    dual_boot_min_required_bytes,
+    plan_uses_nvidia_open,
+    resolve_dual_boot_esp_strategy,
     validate_plan,
 )
 from backend.redactor import SecretRedactor  # noqa: E402
@@ -305,7 +311,14 @@ def _deactivate_target_mounts_and_swaps(
                 raise RuntimeError(f"Could not unmount {mp}: {proc.stderr.strip()}")
 
 
-def _configure_keyboard_variant(target: Path, layout: str, variant: str, logger: _RunLogger) -> None:
+def _configure_keyboard_variant(
+    target: Path,
+    layout: str,
+    variant: str,
+    logger: _RunLogger,
+    *,
+    rebuild_initramfs: bool = False,
+) -> None:
     """Persist keyboard layout and optional variant in vconsole.conf and GNOME dconf defaults."""
     if not variant:
         return
@@ -319,6 +332,21 @@ def _configure_keyboard_variant(target: Path, layout: str, variant: str, logger:
         logger.log(f"Updated {vconsole} with XKB layout={layout}, variant={variant}.")
     except OSError as exc:
         logger.log(f"Warning: could not update vconsole.conf: {exc}", "stderr")
+
+    if rebuild_initramfs and shutil.which("arch-chroot"):
+        logger.log("Rebuilding initramfs so LUKS2 unlock prompt uses the selected keyboard variant...")
+        mk = subprocess.run(
+            ["arch-chroot", str(target), "mkinitcpio", "-P"],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=180,
+        )
+        if mk.returncode != 0:
+            raise RuntimeError(
+                f"Failed rebuilding initramfs after keyboard variant update: {mk.stderr.strip() or mk.stdout.strip()}"
+            )
+        logger.log("Rebuilt initramfs with updated vconsole keyboard variant.")
 
     local_d = target / "etc/dconf/db/local.d"
     if local_d.is_dir():
@@ -343,36 +371,136 @@ def _configure_keyboard_variant(target: Path, layout: str, variant: str, logger:
             logger.log(f"Warning: could not write GNOME keyboard defaults: {exc}", "stderr")
 
 
-def _configure_grub_timeout(target: Path, timeout: int, logger: _RunLogger) -> None:
-    """Update GRUB_TIMEOUT in /mnt/etc/default/grub when booting BIOS with dual-boot."""
+def _configure_windows_rtc_local(target: Path, logger: _RunLogger) -> None:
+    """Configure /etc/adjtime to LOCAL so Windows and 02_OS agree on hardware clock."""
+    adjtime = target / "etc/adjtime"
+    try:
+        adjtime.parent.mkdir(parents=True, exist_ok=True)
+        adjtime.write_text("0.0 0 0.0\n0\nLOCAL\n", encoding="utf-8")
+        logger.log("Configured /etc/adjtime to LOCAL time for Windows dual-boot RTC compatibility.")
+    except OSError as exc:
+        logger.log(f"Warning: could not write /etc/adjtime: {exc}", "stderr")
+
+
+def _configure_home_privacy(target: Path, username: str, logger: _RunLogger) -> None:
+    """Enforce HOME_MODE 0700 in /etc/login.defs and chmod 0700 on the created user's home."""
+    login_defs = target / "etc/login.defs"
+    if login_defs.is_file() and not login_defs.is_symlink():
+        try:
+            lines = login_defs.read_text(encoding="utf-8", errors="replace").splitlines()
+            out: list[str] = []
+            saw = False
+            for ln in lines:
+                if re.match(r"^\s*#?\s*HOME_MODE\b", ln):
+                    if not saw:
+                        out.append("HOME_MODE\t0700")
+                        saw = True
+                    continue
+                out.append(ln)
+            if not saw:
+                out.append("HOME_MODE\t0700")
+            login_defs.write_text("\n".join(out) + "\n", encoding="utf-8")
+            logger.log("Enforced HOME_MODE 0700 in /etc/login.defs.")
+        except OSError as exc:
+            logger.log(f"Warning: could not update /etc/login.defs: {exc}", "stderr")
+
+    if username:
+        user_home = target / "home" / username
+        if user_home.is_dir() and not user_home.is_symlink():
+            try:
+                os.chmod(user_home, 0o700)
+                logger.log(f"Set permissions 0700 on /home/{username}.")
+            except OSError as exc:
+                logger.log(f"Warning: could not chmod /home/{username}: {exc}", "stderr")
+
+
+def _retitle_target_grub_cfg(grub_cfg: Path, plugin_path: str) -> None:
+    """Re-apply 02_OS menuentry titles to 10_linux/15_uki sections only, keeping 30_os-prober intact."""
+    if not grub_cfg.is_file() or grub_cfg.is_symlink():
+        return
+    try:
+        plugin_file = Path(plugin_path)
+        if not plugin_file.is_file():
+            return
+        ns: dict[str, Any] = {}
+        exec(compile(plugin_file.read_text(encoding="utf-8"), str(plugin_file), "exec"), ns)
+        retitle_fn = ns.get("retitle_grub_text")
+        if callable(retitle_fn):
+            original = grub_cfg.read_text(encoding="utf-8", errors="replace")
+            updated = retitle_fn(original)
+            if updated != original:
+                grub_cfg.write_text(updated, encoding="utf-8")
+    except Exception:
+        pass
+
+
+def _configure_grub_bios(
+    target: Path,
+    timeout: int,
+    logger: _RunLogger,
+    *,
+    enable_os_prober: bool = False,
+    plugin_path: str = SYSTEM_ARCHINSTALL_PLUGIN,
+) -> None:
+    """Update GRUB_TIMEOUT (and os-prober when dual-booting) in /mnt/etc/default/grub."""
     grub_default = target / "etc/default/grub"
     if not grub_default.is_file() or grub_default.is_symlink():
         return
     try:
+        if enable_os_prober and not (target / "usr/bin/os-prober").is_file() and shutil.which("arch-chroot"):
+            logger.log("Installing os-prober for Legacy BIOS dual-boot detection...")
+            p_res = subprocess.run(
+                ["arch-chroot", str(target), "pacman", "--noconfirm", "--needed", "-S", "os-prober"],
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=180,
+            )
+            if p_res.returncode != 0:
+                logger.log(f"Warning: could not install os-prober: {p_res.stderr.strip()}", "stderr")
+
         lines = grub_default.read_text(encoding="utf-8", errors="replace").splitlines()
         out = []
-        saw = False
+        saw_timeout = False
+        saw_prober = False
         for ln in lines:
-            if re.match(r"^\s*GRUB_TIMEOUT=", ln):
-                if not saw:
+            if re.match(r"^\s*#?\s*GRUB_TIMEOUT=", ln):
+                if not saw_timeout:
                     out.append(f"GRUB_TIMEOUT={timeout}")
-                    saw = True
+                    saw_timeout = True
+                continue
+            if enable_os_prober and re.match(r"^\s*#?\s*GRUB_DISABLE_OS_PROBER=", ln):
+                if not saw_prober:
+                    out.append("GRUB_DISABLE_OS_PROBER=false")
+                    saw_prober = True
                 continue
             out.append(ln)
-        if not saw:
+        if not saw_timeout:
             out.append(f"GRUB_TIMEOUT={timeout}")
+        if enable_os_prober and not saw_prober:
+            out.append("GRUB_DISABLE_OS_PROBER=false")
         grub_default.write_text("\n".join(out) + "\n", encoding="utf-8")
-        if shutil.which("arch-chroot") and (target / "boot/grub/grub.cfg").is_file():
-            subprocess.run(
+
+        grub_cfg = target / "boot/grub/grub.cfg"
+        if shutil.which("arch-chroot") and grub_cfg.is_file():
+            gproc = subprocess.run(
                 ["arch-chroot", str(target), "grub-mkconfig", "-o", "/boot/grub/grub.cfg"],
                 capture_output=True,
                 text=True,
                 check=False,
-                timeout=60,
+                timeout=90,
             )
-        logger.log(f"Updated GRUB timeout to {timeout}s.")
+            if gproc.returncode == 0:
+                _retitle_target_grub_cfg(grub_cfg, plugin_path)
+            else:
+                logger.log(f"Warning: grub-mkconfig failed: {gproc.stderr.strip()}", "stderr")
+        logger.log(
+            f"Updated GRUB configuration (timeout={timeout}s"
+            + (", os-prober enabled" if enable_os_prober else "")
+            + ")."
+        )
     except OSError as exc:
-        logger.log(f"Warning: could not update GRUB timeout: {exc}", "stderr")
+        logger.log(f"Warning: could not update GRUB configuration: {exc}", "stderr")
 
 
 def _assert_no_live_artifacts(target: Path) -> list[str]:
@@ -436,7 +564,8 @@ def _run_install_or_dry_run(
             plan.sector_size = disk.sector_size
             plan.existing_os_detected = bool(disk.detected_oses)
 
-    issues = validate_plan(plan, live_probe)
+    windows_detected = any(o.kind == "windows" for o in live_probe.all_detected_oses)
+    issues = validate_plan(plan, live_probe, require_network=not dry_run)
     errors = [i for i in issues if i.severity == "error"]
     if errors:
         msg = "; ".join(e.message for e in errors)
@@ -503,11 +632,17 @@ def _run_install_or_dry_run(
                         f"Shrinking {part.dev_path} safely (non-destructive)...",
                     )
                 )
-                est_start, est_freed = execute_shrink(part, plan.shrink_to_bytes, logger.log)
+                min_needed = dual_boot_min_required_bytes(plan, live_probe)
+                est_start, est_freed = execute_shrink(
+                    part,
+                    plan.shrink_to_bytes,
+                    logger.log,
+                    min_freed_bytes=min_needed,
+                )
                 actual_gap = find_post_shrink_free_space(
                     plan.target_disk,
                     min_start_bytes=part.start_bytes + (plan.shrink_to_bytes // (1024**2)) * (1024**2),
-                    min_size_bytes=MIN_ROOT_BYTES,
+                    min_size_bytes=min_needed,
                 )
                 if actual_gap is not None:
                     free_start, free_size = actual_gap
@@ -533,18 +668,39 @@ def _run_install_or_dry_run(
         for user_entry in creds_data.get("users", []):
             redactor.add(user_entry.get("enc_password"))
 
-        # Strict defense-in-depth invariant: shared ESP must NEVER be created or formatted in dual-boot/replace.
+        # Strict defense-in-depth invariant: existing ESP must NEVER be created or formatted in dual-boot/replace.
         if plan.mode in ("dual_boot", "replace") and plan.firmware == "uefi":
             target_disk_obj = live_probe.find_disk(plan.target_disk)
             protected_esps = {p.dev_path for p in (target_disk_obj.esp_partitions if target_disk_obj else [])}
             if plan.shared_esp_path:
                 protected_esps.add(plan.shared_esp_path)
+            strategy = resolve_dual_boot_esp_strategy(plan, live_probe) if plan.mode == "dual_boot" else "shared_boot"
             for dev_mod in config_data["disk_config"]["device_modifications"]:
                 if dev_mod.get("wipe") is True:
                     raise RuntimeError(f"Internal safety abort: wipe=true in {plan.mode} mode!")
                 for pmod in dev_mod.get("partitions", []):
-                    if pmod.get("dev_path") in protected_esps or (
-                        pmod.get("mountpoint") in ("/boot", "/efi") and protected_esps
+                    pmod_dev = pmod.get("dev_path")
+                    pmod_mp = pmod.get("mountpoint")
+                    pmod_flags = set(pmod.get("flags") or [])
+                    is_new_xbootldr = (
+                        plan.mode == "dual_boot"
+                        and strategy == "xbootldr"
+                        and pmod_dev is None
+                        and pmod_mp == "/boot"
+                        and "bls_boot" in pmod_flags
+                    )
+                    is_new_dedicated_esp = (
+                        plan.mode == "dual_boot"
+                        and strategy == "dedicated_esp"
+                        and pmod_dev is None
+                        and pmod_mp == "/boot"
+                        and "esp" in pmod_flags
+                    )
+                    if pmod_dev in protected_esps or (
+                        pmod_mp in ("/boot", "/efi")
+                        and protected_esps
+                        and not is_new_xbootldr
+                        and not is_new_dedicated_esp
                     ):
                         if pmod.get("status") != "existing":
                             raise RuntimeError(
@@ -561,6 +717,14 @@ def _run_install_or_dry_run(
             env["O2OS_DEVELOPER"] = "1"
         else:
             env.pop("O2OS_DEVELOPER", None)
+        if plan_uses_nvidia_open(plan, live_probe):
+            env["O2OS_NVIDIA_MODESET"] = "1"
+        else:
+            env.pop("O2OS_NVIDIA_MODESET", None)
+        if plan.firmware == "bios" and plan.existing_os_detected:
+            env["O2OS_BIOS_DUALBOOT"] = "1"
+        else:
+            env.pop("O2OS_BIOS_DUALBOOT", None)
 
         if dry_run:
             emit_event(make_stage_event("verify", 60, "Running archinstall dry-run validation..."))
@@ -670,7 +834,16 @@ def _run_install_or_dry_run(
             else:
                 logger.log(f"Warning: usermod full name failed: {gproc.stderr.strip()}", "stderr")
 
-        _configure_keyboard_variant(target, plan.keyboard_layout, plan.keyboard_variant, logger)
+        _configure_keyboard_variant(
+            target,
+            plan.keyboard_layout,
+            plan.keyboard_variant,
+            logger,
+            rebuild_initramfs=bool(plan.encrypt_luks and plan.keyboard_variant),
+        )
+        _configure_home_privacy(target, plan.username, logger)
+        if windows_detected:
+            _configure_windows_rtc_local(target, logger)
 
         timeout = plan.resolved_bootloader_timeout()
         boot_bin = paths["boot_loader_bin"]
@@ -691,8 +864,14 @@ def _run_install_or_dry_run(
                     f"Warning: 02os-configure-boot-loader returned {bproc.returncode}: {bproc.stderr.strip()}",
                     "stderr",
                 )
-        elif plan.firmware == "bios" and timeout > 0:
-            _configure_grub_timeout(target, timeout, logger)
+        elif plan.firmware == "bios" and (timeout > 0 or plan.existing_os_detected):
+            _configure_grub_bios(
+                target,
+                timeout,
+                logger,
+                enable_os_prober=bool(plan.existing_os_detected),
+                plugin_path=paths["plugin"],
+            )
 
         emit_event(make_stage_event("verify", 96, "Verifying installed target and install log..."))
         leaked = _assert_no_live_artifacts(target)
@@ -749,11 +928,12 @@ def _handle_command(command: str, payload: dict[str, Any], paths: dict[str, Any]
     if command == "preflight_resize":
         dev_path = str(payload.get("dev_path", ""))
         target_new_bytes = int(payload.get("target_new_bytes", 0))
+        min_freed_bytes = int(payload.get("min_freed_bytes", MIN_ROOT_BYTES))
         probe = _get_live_probe(paths)
         part: PartitionInfo | None = probe.find_partition(dev_path)
         if part is None:
             return make_result_event(False, error=f"Partition {dev_path!r} was not found.")
-        res = preflight_shrink(part, target_new_bytes)
+        res = preflight_shrink(part, target_new_bytes, min_freed_bytes=min_freed_bytes)
         return make_result_event(res.ok, data=res.to_dict(), error=res.error)
 
     if command == "validate_plan":

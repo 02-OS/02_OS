@@ -13,14 +13,29 @@ from zoneinfo import ZoneInfo
 
 from gi.repository import Adw, Gdk, Gio, GLib, Gtk
 
-from backend.disks import GIB, MIB, DiskInfo, HostProbe, PartitionInfo, format_bytes
+from backend.disks import (
+    GIB,
+    MIB,
+    XBOOTLDR_SIZE_MIB,
+    DiskInfo,
+    HostProbe,
+    PartitionInfo,
+    format_bytes,
+)
 from backend.plan import (
+    BIOS_BOOT_SIZE_MIB,
     DEFAULT_ESP_SIZE_MIB,
+    MIN_DUAL_BOOT_BATTERY_PCT,
     MIN_LUKS_PASSPHRASE_LEN,
     MIN_PASSWORD_LEN,
     InstallPlan,
     ManualPartitionSpec,
     describe_actions,
+    dual_boot_min_required_bytes,
+    dual_boot_needs_extra_boot_partition,
+    plan_uses_nvidia_open,
+    resolve_dual_boot_esp_strategy,
+    resolve_gfx_driver,
     suggest_username,
     validate_hostname,
     validate_plan,
@@ -663,6 +678,7 @@ class DiskPage(Gtk.Box):
         self._syncing = False
         self._dual_candidates: list[PartitionInfo] = []
         self._replace_candidates: list[PartitionInfo] = []
+        self._verified_shrink_key: tuple[str, int] | None = None
 
         col = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14)
         col.append(
@@ -671,6 +687,23 @@ class DiskPage(Gtk.Box):
                 "Choose where to install 02_OS. The booted live USB medium is excluded automatically for safety.",
             )
         )
+
+        # Offline quick-connect banner on Disk page
+        self._offline_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
+        self._offline_box.add_css_class("caution-box")
+        self._offline_box.set_visible(False)
+        offline_lbl = Gtk.Label(
+            label="Offline: an active internet connection is required before modifying disks or installing 02_OS.",
+            xalign=0,
+            wrap=True,
+        )
+        offline_lbl.set_hexpand(True)
+        wifi_btn = Gtk.Button(label="Open Wi-Fi Settings")
+        wifi_btn.set_valign(Gtk.Align.CENTER)
+        wifi_btn.connect("clicked", lambda _b: open_network_settings())
+        self._offline_box.append(offline_lbl)
+        self._offline_box.append(wifi_btn)
+        col.append(self._offline_box)
 
         # Target disk selector
         disk_grp = make_group(Adw, title="Target Storage Device")
@@ -685,14 +718,47 @@ class DiskPage(Gtk.Box):
         disk_grp.add(self._disk_row)
         col.append(disk_grp)
 
-        self._no_disk_banner = Gtk.Label(
-            label="No eligible disk (>= 16 GiB) was detected. Connect a drive and click Refresh.",
+        # Explicit Intel VMD / RST guidance card when zero eligible disks are detected
+        self._no_disk_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        self._no_disk_box.add_css_class("danger-box")
+        self._no_disk_box.set_visible(False)
+        self._no_disk_title = Gtk.Label(
+            label="No eligible disk (>= 16 GiB) was detected.",
             xalign=0,
             wrap=True,
         )
-        self._no_disk_banner.add_css_class("danger-box")
-        self._no_disk_banner.set_visible(False)
-        col.append(self._no_disk_banner)
+        self._no_disk_title.add_css_class("mode-card-title")
+        self._no_disk_detail = Gtk.Label(
+            label=(
+                "If your laptop has an internal NVMe/SATA drive that is missing here, Intel VMD / RST "
+                "(RAID mode) in BIOS/UEFI is likely hiding it from Linux.\n"
+                "WARNING: Do NOT switch RAID/VMD to AHCI directly if Windows is installed — Windows will BSOD. "
+                "First boot Windows, open an elevated Command Prompt and run:\n"
+                "  bcdedit /set {current} safeboot minimal\n"
+                "Then reboot into BIOS/UEFI, disable Intel VMD / switch Storage to AHCI, boot Windows Safe Mode once, "
+                "and run:  bcdedit /deletevalue {current} safeboot"
+            ),
+            xalign=0,
+            wrap=True,
+        )
+        self._no_disk_box.append(self._no_disk_title)
+        self._no_disk_box.append(self._no_disk_detail)
+        col.append(self._no_disk_box)
+
+        # BitLocker / Device Encryption advisory banner
+        self._bitlocker_banner = Gtk.Label(
+            label=(
+                "BitLocker / Device Encryption detected on this system. Back up your 48-digit recovery key "
+                "(aka.ms/myrecoverykey) before making changes. BitLocker partitions cannot be shrunk from Linux — "
+                "either disable Device Encryption in Windows or shrink C: inside Windows Disk Management to leave "
+                "unallocated space, then choose 'Use existing unallocated space' below."
+            ),
+            xalign=0,
+            wrap=True,
+        )
+        self._bitlocker_banner.add_css_class("caution-box")
+        self._bitlocker_banner.set_visible(False)
+        col.append(self._bitlocker_banner)
 
         # 4 Mode Cards (2x2 grid)
         mode_grid = Gtk.Grid(column_spacing=10, row_spacing=10)
@@ -813,8 +879,8 @@ class DiskPage(Gtk.Box):
         self._manual_box.append(self._manual_list)
         col.append(self._manual_box)
 
-        # Filesystem & LUKS2 Encryption group
-        fs_grp = make_group(Adw, title="Filesystem & Disk Encryption")
+        # Filesystem, Graphics & LUKS2 Encryption group
+        fs_grp = make_group(Adw, title="Filesystem, Graphics & Disk Encryption")
         self._fs_row = make_combo_row(
             Adw,
             "Root filesystem",
@@ -824,6 +890,24 @@ class DiskPage(Gtk.Box):
         self._fs_row.set_selected(0 if plan.filesystem == "ext4" else 1)
         self._fs_row.connect("notify::selected", self._on_fs_changed)
         fs_grp.add(self._fs_row)
+
+        self._gfx_codes = ("auto", "open_source", "nvidia_open")
+        self._gfx_row = make_combo_row(
+            Adw,
+            "Graphics driver",
+            "Automatic selects open-source Mesa or NVIDIA open kernel module (Turing+)",
+        )
+        self._gfx_row.set_model(
+            Gtk.StringList.new([
+                "Automatic (Recommended)",
+                "All open-source (Mesa / Intel / AMD)",
+                "NVIDIA open kernel module (Turing+)",
+            ])
+        )
+        gfx_idx = self._gfx_codes.index(plan.gfx_driver) if plan.gfx_driver in self._gfx_codes else 0
+        self._gfx_row.set_selected(gfx_idx)
+        self._gfx_row.connect("notify::selected", self._on_gfx_changed)
+        fs_grp.add(self._gfx_row)
 
         self._luks_exp = make_expander_row(
             Adw,
@@ -914,13 +998,35 @@ class DiskPage(Gtk.Box):
         self._plan.firmware = probe.firmware
         self._syncing = True
         try:
+            self._offline_box.set_visible(
+                not probe.is_online and not probe.has_signed_repo and not probe.is_simulated
+            )
+            self._bitlocker_banner.set_visible(probe.has_bitlocker)
+
+            if probe.gpu_summary:
+                resolved = resolve_gfx_driver(self._plan, probe)
+                self._gfx_row.set_subtitle(esc(f"Detected: {probe.gpu_summary} · Selected: {resolved}"))
+            else:
+                self._gfx_row.set_subtitle(
+                    esc("Automatic selects open-source Mesa or NVIDIA open kernel module (Turing+)")
+                )
+
             labels = [
                 f"{d.display_name}" + (f" ({', '.join(o.name for o in d.detected_oses)})" if d.detected_oses else "")
                 for d in probe.disks
             ]
             self._disk_row.set_model(Gtk.StringList.new(labels))
             has_disks = bool(probe.disks)
-            self._no_disk_banner.set_visible(not has_disks)
+            self._no_disk_box.set_visible(not has_disks)
+            if not has_disks:
+                if probe.vmd_or_raid_detected:
+                    self._no_disk_title.set_label(
+                        "No eligible disks detected — Intel VMD / RAID controller found."
+                    )
+                else:
+                    self._no_disk_title.set_label(
+                        "No eligible disk (>= 16 GiB) was detected."
+                    )
             self._disk_row.set_sensitive(has_disks)
             if has_disks:
                 selected_idx = 0
@@ -963,8 +1069,9 @@ class DiskPage(Gtk.Box):
         else:
             self._plan.dual_boot_partition = None
 
+        min_dual_bytes = dual_boot_min_required_bytes(self._plan, self._probe)
         free_reg = disk.largest_free_region
-        has_big_free = free_reg is not None and free_reg.size_bytes >= MIN_ROOT_BYTES
+        has_big_free = free_reg is not None and free_reg.size_bytes >= min_dual_bytes
         self._use_free_row.set_sensitive(has_big_free)
         if has_big_free and free_reg is not None:
             self._use_free_row.set_subtitle(
@@ -974,7 +1081,9 @@ class DiskPage(Gtk.Box):
             self._plan.free_space_size_bytes = free_reg.size_bytes
             self._plan.use_free_space = not any(p.resizable for p in self._dual_candidates)
         else:
-            self._use_free_row.set_subtitle(esc("Less than 16.0 GiB contiguous unallocated space"))
+            self._use_free_row.set_subtitle(
+                esc(f"Less than {format_bytes(min_dual_bytes)} contiguous unallocated space")
+            )
             self._plan.use_free_space = False
             self._plan.free_space_start_bytes = None
             self._plan.free_space_size_bytes = None
@@ -1006,9 +1115,14 @@ class DiskPage(Gtk.Box):
             self._mode_subtitles["dual_boot"].set_label("Unavailable — no existing EFI partition found on disk.")
         else:
             os_names = ", ".join(o.name for o in disk.detected_oses)
-            self._mode_subtitles["dual_boot"].set_label(
-                f"Detected: {os_names}. Keeps shared EFI unformatted."
-            )
+            strategy = resolve_dual_boot_esp_strategy(self._plan, self._probe)
+            if strategy == "xbootldr":
+                esp_note = "Existing ESP mounted at /efi untouched + 1 GiB /boot XBOOTLDR."
+            elif self._plan.firmware == "bios":
+                esp_note = "Installs GRUB with os-prober for existing OS."
+            else:
+                esp_note = "Keeps shared EFI unformatted."
+            self._mode_subtitles["dual_boot"].set_label(f"Detected: {os_names}. {esp_note}")
 
         can_replace = bool(self._replace_candidates) and has_esp_if_uefi
         self._mode_buttons["replace"].set_sensitive(can_replace)
@@ -1067,6 +1181,7 @@ class DiskPage(Gtk.Box):
 
     def _select_mode(self, mode: str) -> None:
         self._plan.mode = mode
+        self._verified_shrink_key = None
         self._preflight_lbl.set_label("")
         self._refresh_ui()
 
@@ -1074,6 +1189,7 @@ class DiskPage(Gtk.Box):
         if self._syncing:
             return
         self._plan.use_free_space = row.get_active()
+        self._verified_shrink_key = None
         self._refresh_ui()
 
     def _on_shrink_part_changed(self, row: Adw.ComboRow, _pspec) -> None:
@@ -1082,6 +1198,7 @@ class DiskPage(Gtk.Box):
         idx = row.get_selected()
         if 0 <= idx < len(self._dual_candidates):
             self._plan.dual_boot_partition = self._dual_candidates[idx].dev_path
+            self._verified_shrink_key = None
             self._preflight_lbl.set_label("")
             self._configure_split_slider()
             self._refresh_ui()
@@ -1091,8 +1208,9 @@ class DiskPage(Gtk.Box):
         if part is None or not part.resizable:
             self._plan.shrink_to_bytes = None
             return
+        min_needed = dual_boot_min_required_bytes(self._plan, self._probe)
         min_keep = (part.used_bytes or 0) + MIN_OS_HEADROOM_BYTES
-        max_keep = part.size_bytes - MIN_ROOT_BYTES
+        max_keep = part.size_bytes - min_needed
         min_gib = max(10.0, min_keep / GIB)
         max_gib = max(min_gib, max_keep / GIB)
         self._syncing = True
@@ -1103,6 +1221,7 @@ class DiskPage(Gtk.Box):
             self._plan.shrink_to_bytes = int(default_keep * GIB)
         finally:
             self._syncing = False
+        self._verified_shrink_key = None
         self._update_split_labels()
 
     def _selected_dual_partition(self) -> PartitionInfo | None:
@@ -1117,9 +1236,12 @@ class DiskPage(Gtk.Box):
         self._plan.shrink_to_bytes = int(round(scale.get_value()) * GIB)
         part = self._selected_dual_partition()
         if part is not None:
+            min_needed = dual_boot_min_required_bytes(self._plan, self._probe)
             min_keep = (part.used_bytes or 0) + MIN_OS_HEADROOM_BYTES
-            max_keep = part.size_bytes - MIN_ROOT_BYTES
+            max_keep = part.size_bytes - min_needed
             self._plan.shrink_to_bytes = max(min_keep, min(max_keep, self._plan.shrink_to_bytes))
+        self._verified_shrink_key = None
+        self._preflight_lbl.set_label("")
         self._update_split_labels()
         self._update_bars()
         self._update_validation_hint()
@@ -1135,20 +1257,34 @@ class DiskPage(Gtk.Box):
         freed = max(0, part.size_bytes - keep)
         name = part.detected_os or part.label or part.dev_path
         self._left_size_lbl.set_label(f"{name}: {format_bytes(keep)}")
-        self._right_size_lbl.set_label(f"02_OS: {format_bytes(freed)}")
+        if dual_boot_needs_extra_boot_partition(self._plan, self._probe):
+            root_part = max(0, freed - XBOOTLDR_SIZE_MIB * MIB)
+            self._right_size_lbl.set_label(f"02_OS: {format_bytes(root_part)} + 1 GiB /boot")
+        else:
+            self._right_size_lbl.set_label(f"02_OS: {format_bytes(freed)}")
+
+    @property
+    def verified_shrink_key(self) -> tuple[str, int] | None:
+        return self._verified_shrink_key
 
     def _on_verify_shrink_clicked(self, _btn) -> None:
         part = self._selected_dual_partition()
         if part is None or self._plan.shrink_to_bytes is None:
             return
+        target_b = int(self._plan.shrink_to_bytes)
+        dev = part.dev_path
         self._preflight_btn.set_sensitive(False)
         self._preflight_lbl.set_label("Checking filesystem (read-only)...")
 
         def _done(ok: bool, msg: str) -> None:
             self._preflight_btn.set_sensitive(True)
             self._preflight_lbl.set_label(f"✓ {msg}" if ok else f"⚠ {msg}")
+            if ok and self._plan.dual_boot_partition == dev and self._plan.shrink_to_bytes == target_b:
+                self._verified_shrink_key = (dev, target_b)
+            else:
+                self._verified_shrink_key = None
 
-        self._on_preflight_resize(part.dev_path, self._plan.shrink_to_bytes, _done)
+        self._on_preflight_resize(dev, target_b, _done)
 
     def _on_replace_changed(self, row: Adw.ComboRow, _pspec) -> None:
         if self._syncing:
@@ -1165,6 +1301,15 @@ class DiskPage(Gtk.Box):
         self._plan.filesystem = "btrfs" if row.get_selected() == 1 else "ext4"
         self._update_bars()
         self._on_change()
+
+    def _on_gfx_changed(self, row: Adw.ComboRow, _pspec) -> None:
+        idx = row.get_selected()
+        if 0 <= idx < len(self._gfx_codes):
+            self._plan.gfx_driver = self._gfx_codes[idx]
+            if self._probe is not None and self._probe.gpu_summary:
+                resolved = resolve_gfx_driver(self._plan, self._probe)
+                self._gfx_row.set_subtitle(esc(f"Detected: {self._probe.gpu_summary} · Selected: {resolved}"))
+            self._on_change()
 
     def _on_luks_toggled(self, exp: Adw.ExpanderRow, _pspec) -> None:
         self._plan.encrypt_luks = exp.get_enable_expansion()
@@ -1287,6 +1432,22 @@ class DiskPage(Gtk.Box):
         self._fs_row.set_visible(self._plan.mode != "manual")
 
         if self._plan.mode == "dual_boot":
+            strategy = resolve_dual_boot_esp_strategy(self._plan, self._probe)
+            if strategy == "xbootldr":
+                self._dual_grp.set_description(
+                    esc(
+                        "Small existing ESP detected: mounted at /efi without formatting; "
+                        "a new 1 GiB FAT32 /boot (XBOOTLDR) partition will hold 02_OS kernels."
+                    )
+                )
+            elif self._plan.firmware == "bios":
+                self._dual_grp.set_description(
+                    esc("Legacy BIOS mode: installs GRUB with os-prober to preserve existing OS boot entries.")
+                )
+            else:
+                self._dual_grp.set_description(
+                    esc("Existing EFI System Partition is mounted at /boot without formatting.")
+                )
             using_free = self._plan.use_free_space
             self._shrink_part_row.set_visible(not using_free)
             part = self._selected_dual_partition()
@@ -1323,30 +1484,44 @@ class DiskPage(Gtk.Box):
                 after.append(BarSegment("EFI /boot", esp_b, "esp", "New FAT32 EFI System Partition"))
                 after.append(BarSegment(root_label, max(MIB, disk.size_bytes - esp_b), root_kind, f"New {self._plan.filesystem} root", striped=self._plan.encrypt_luks))
             else:
-                after.append(BarSegment("BIOS", 2 * MIB, "other", "bios_grub partition"))
-                after.append(BarSegment(root_label, max(MIB, disk.size_bytes - 2 * MIB), root_kind, f"New {self._plan.filesystem} root", striped=self._plan.encrypt_luks))
+                boot_b = BIOS_BOOT_SIZE_MIB * MIB
+                after.append(BarSegment("/boot", boot_b, "esp", "New 1 GiB ext4 /boot for GRUB"))
+                after.append(BarSegment(root_label, max(MIB, disk.size_bytes - boot_b), root_kind, f"New {self._plan.filesystem} root", striped=self._plan.encrypt_luks))
 
         elif self._plan.mode == "dual_boot":
+            strategy = resolve_dual_boot_esp_strategy(self._plan, self._probe)
+            needs_boot = dual_boot_needs_extra_boot_partition(self._plan, self._probe)
+            boot_b = (XBOOTLDR_SIZE_MIB * MIB) if needs_boot else 0
             ordered = sorted(disk.partitions, key=lambda p: p.start_bytes)
             free_reg = disk.largest_free_region if self._plan.use_free_space else None
             cursor = 0
             placed = False
+
+            def _append_new_o2os(region_bytes: int, note: str) -> None:
+                if needs_boot and region_bytes > boot_b:
+                    boot_lbl = "/boot (XBOOTLDR)" if strategy == "xbootldr" else "/boot"
+                    after.append(BarSegment(boot_lbl, boot_b, "esp", "New 1 GiB /boot for 02_OS kernels"))
+                    after.append(BarSegment(root_label, max(MIB, region_bytes - boot_b), root_kind, note, striped=self._plan.encrypt_luks))
+                else:
+                    after.append(BarSegment(root_label, region_bytes, root_kind, note, striped=self._plan.encrypt_luks))
+
             for p in ordered:
                 gap = p.start_bytes - cursor
                 if gap >= 64 * MIB:
                     if free_reg and not placed and abs(cursor - free_reg.start_bytes) < 4 * MIB:
-                        after.append(BarSegment(root_label, gap, root_kind, "New partition in free space", striped=self._plan.encrypt_luks))
+                        _append_new_o2os(gap, "New partition in free space")
                         placed = True
                     else:
                         after.append(BarSegment("Free", gap, "free"))
                 if p.is_esp:
-                    after.append(BarSegment("EFI (kept)", p.size_bytes, "esp", f"{p.dev_path} mounted /boot (unformatted)"))
+                    esp_mp = "/efi" if strategy == "xbootldr" else "/boot"
+                    after.append(BarSegment(f"EFI {esp_mp}", p.size_bytes, "esp", f"{p.dev_path} mounted {esp_mp} (unformatted)"))
                 elif (not self._plan.use_free_space) and p.dev_path == self._plan.dual_boot_partition and p.resizable and self._plan.shrink_to_bytes:
                     keep = self._plan.shrink_to_bytes
                     freed = max(0, p.size_bytes - keep)
                     after.append(BarSegment(p.detected_os or p.label or "Existing", keep, "existing", f"{p.dev_path} shrunk"))
                     if freed > 0:
-                        after.append(BarSegment(root_label, freed, root_kind, "New 02_OS root in freed space", striped=self._plan.encrypt_luks))
+                        _append_new_o2os(freed, "New 02_OS root in freed space")
                         placed = True
                 else:
                     after.append(BarSegment(p.detected_os or p.label or p.fs_type or f"Part {p.partn}", p.size_bytes, "existing" if p.detected_os else "other", f"{p.dev_path} untouched"))
@@ -1354,7 +1529,7 @@ class DiskPage(Gtk.Box):
             tail = disk.size_bytes - cursor
             if tail >= 64 * MIB:
                 if free_reg and not placed:
-                    after.append(BarSegment(root_label, tail, root_kind, "New partition in free space", striped=self._plan.encrypt_luks))
+                    _append_new_o2os(tail, "New partition in free space")
                 else:
                     after.append(BarSegment("Free", tail, "free"))
 
@@ -1579,11 +1754,24 @@ class AccountPage(Gtk.Box):
 # 7. Review & Confirm Page
 # ─────────────────────────────────────────────────────────────────────────────
 class ReviewPage(Gtk.Box):
-    def __init__(self, plan: InstallPlan, on_confirm_changed: Callable[[], None]) -> None:
+    def __init__(
+        self,
+        plan: InstallPlan,
+        on_confirm_changed: Callable[[], None],
+        on_preflight_resize: Callable[[str, int, Callable[[bool, str], None]], None] | None = None,
+        on_refresh_network: Callable[[], None] | None = None,
+    ) -> None:
         super().__init__(orientation=Gtk.Orientation.VERTICAL)
         self._plan = plan
         self._on_confirm_changed = on_confirm_changed
+        self._on_preflight_resize = on_preflight_resize
+        self._on_refresh_network = on_refresh_network
         self._require_typed_disk = False
+        self._probe: HostProbe | None = None
+        self._preflight_state: str = "na"  # "na" | "running" | "passed" | "failed"
+        self._verified_shrink_key: tuple[str, int] | None = None
+        self._preflight_seq = 0
+        self._blocking_errors: list[str] = []
 
         col = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14)
         col.append(
@@ -1596,6 +1784,37 @@ class ReviewPage(Gtk.Box):
         self._battery_banner = Adw.Banner()
         self._battery_banner.set_revealed(False)
         col.append(self._battery_banner)
+
+        # Offline / pre-install blocker box
+        self._blocker_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+        self._blocker_box.add_css_class("danger-box")
+        self._blocker_box.set_visible(False)
+        self._blocker_lbl = Gtk.Label(label="", xalign=0, wrap=True)
+        self._blocker_lbl.set_hexpand(True)
+        self._blocker_wifi_btn = Gtk.Button(label="Open Wi-Fi Settings")
+        self._blocker_wifi_btn.set_valign(Gtk.Align.CENTER)
+        self._blocker_wifi_btn.connect("clicked", lambda _b: open_network_settings())
+        self._blocker_recheck_btn = Gtk.Button(label="Recheck")
+        self._blocker_recheck_btn.set_valign(Gtk.Align.CENTER)
+        self._blocker_recheck_btn.connect("clicked", self._on_recheck_clicked)
+        self._blocker_box.append(self._blocker_lbl)
+        self._blocker_box.append(self._blocker_wifi_btn)
+        self._blocker_box.append(self._blocker_recheck_btn)
+        col.append(self._blocker_box)
+
+        # Automatic read-only shrink preflight status box
+        self._preflight_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+        self._preflight_box.add_css_class("info-box")
+        self._preflight_box.set_visible(False)
+        self._preflight_status_lbl = Gtk.Label(label="", xalign=0, wrap=True)
+        self._preflight_status_lbl.set_hexpand(True)
+        self._preflight_retry_btn = Gtk.Button(label="Retry Check")
+        self._preflight_retry_btn.set_valign(Gtk.Align.CENTER)
+        self._preflight_retry_btn.set_visible(False)
+        self._preflight_retry_btn.connect("clicked", lambda _b: self._start_auto_preflight())
+        self._preflight_box.append(self._preflight_status_lbl)
+        self._preflight_box.append(self._preflight_retry_btn)
+        col.append(self._preflight_box)
 
         self._sim_note = Gtk.Label(
             label="Dry-Run Mode active: clicking Install runs a safe simulation and will NOT modify any disk.",
@@ -1643,16 +1862,100 @@ class ReviewPage(Gtk.Box):
 
         self.append(_scroll_clamp(col, max_width=720))
 
-    def refresh(self, probe: HostProbe) -> None:
+    def _on_recheck_clicked(self, _btn) -> None:
+        if self._on_refresh_network is not None:
+            self._on_refresh_network()
+        if self._probe is not None:
+            self.refresh(self._probe, verified_shrink=self._verified_shrink_key)
+
+    def _start_auto_preflight(self) -> None:
+        if self._on_preflight_resize is None:
+            self._preflight_state = "passed"
+            self._preflight_box.set_visible(False)
+            self._on_confirm_changed()
+            return
+        dev = self._plan.dual_boot_partition
+        target_b = self._plan.shrink_to_bytes
+        if not dev or target_b is None:
+            self._preflight_state = "failed"
+            self._preflight_box.set_visible(True)
+            self._preflight_box.remove_css_class("info-box")
+            self._preflight_box.add_css_class("danger-box")
+            self._preflight_status_lbl.set_label("Dual-boot shrink partition or target size is missing.")
+            self._preflight_retry_btn.set_visible(False)
+            self._on_confirm_changed()
+            return
+
+        self._preflight_seq += 1
+        seq = self._preflight_seq
+        self._preflight_state = "running"
+        self._preflight_box.set_visible(True)
+        self._preflight_box.remove_css_class("danger-box")
+        self._preflight_box.add_css_class("info-box")
+        self._preflight_retry_btn.set_visible(False)
+        self._preflight_status_lbl.set_label(
+            f"Running automatic read-only filesystem safety check on {dev} before enabling Install..."
+        )
+        self._on_confirm_changed()
+
+        def _done(ok: bool, msg: str) -> None:
+            if seq != self._preflight_seq:
+                return
+            if ok:
+                self._preflight_state = "passed"
+                self._verified_shrink_key = (dev, int(target_b))
+                self._preflight_box.remove_css_class("danger-box")
+                self._preflight_box.add_css_class("info-box")
+                self._preflight_status_lbl.set_label(f"✓ Read-only shrink preflight passed: {msg}")
+                self._preflight_retry_btn.set_visible(False)
+            else:
+                self._preflight_state = "failed"
+                self._verified_shrink_key = None
+                self._preflight_box.remove_css_class("info-box")
+                self._preflight_box.add_css_class("danger-box")
+                self._preflight_status_lbl.set_label(f"⚠ Shrink preflight blocked installation: {msg}")
+                self._preflight_retry_btn.set_visible(True)
+            self._on_confirm_changed()
+
+        self._on_preflight_resize(dev, int(target_b), _done)
+
+    def refresh(
+        self,
+        probe: HostProbe,
+        *,
+        verified_shrink: tuple[str, int] | None = None,
+    ) -> None:
         # Reset confirmation whenever returning to Review so stale clicks never bypass safety.
+        self._probe = probe
         self._confirm_check.set_active(False)
         self._typed_entry.set_text("")
         self._sim_note.set_visible(probe.is_simulated)
 
+        if verified_shrink is not None:
+            self._verified_shrink_key = verified_shrink
+
+        issues = validate_plan(self._plan, probe, require_network=not probe.is_simulated)
+        self._blocking_errors = [i.message for i in issues if i.severity == "error" and i.field in ("network", "power")]
+        if self._blocking_errors:
+            self._blocker_lbl.set_label(" • ".join(self._blocking_errors))
+            self._blocker_wifi_btn.set_visible(any(i.field == "network" and i.severity == "error" for i in issues))
+            self._blocker_box.set_visible(True)
+        else:
+            self._blocker_box.set_visible(False)
+
         if probe.on_ac is False and probe.battery_percent is not None and probe.battery_percent < 30:
-            self._battery_banner.set_title(
-                f"Battery is low ({probe.battery_percent}%). Connect AC power before installing."
-            )
+            if (
+                self._plan.mode == "dual_boot"
+                and not self._plan.use_free_space
+                and probe.battery_percent < MIN_DUAL_BOOT_BATTERY_PCT
+            ):
+                self._battery_banner.set_title(
+                    f"Battery is at {probe.battery_percent}%. Connect AC power before resizing an existing OS partition."
+                )
+            else:
+                self._battery_banner.set_title(
+                    f"Battery is low ({probe.battery_percent}%). Connect AC power before installing."
+                )
             self._battery_banner.set_revealed(True)
         else:
             self._battery_banner.set_revealed(False)
@@ -1672,18 +1975,20 @@ class ReviewPage(Gtk.Box):
         acct_val = f"{self._plan.username}" + (
             f" ({self._plan.full_name})" if self._plan.full_name else ""
         ) + (" · Administrator" if self._plan.is_admin else " · Standard user")
+        gfx_val = resolve_gfx_driver(self._plan, probe)
         sys_val = (
-            f"Hostname: {self._plan.hostname} · GNOME Desktop · PipeWire · NetworkManager · zram"
+            f"Hostname: {self._plan.hostname} · GNOME Desktop · PipeWire · NetworkManager · ufw · zram"
             + (" · Developer Tools" if self._plan.install_developer_tools else "")
         )
-        items = (
+        items = [
             ("Language & Locale", self._plan.locale),
             ("Keyboard", kb_val),
             ("Timezone", f"{self._plan.timezone} (NTP enabled)"),
             ("Account", acct_val),
+            ("Graphics Driver", gfx_val),
             ("System", sys_val),
             ("Bootloader", boot_val),
-        )
+        ]
         for title, value in items:
             row = make_action_row(Adw, title, value)
             row.set_activatable(False)
@@ -1701,6 +2006,7 @@ class ReviewPage(Gtk.Box):
             "ENCRYPT": "badge-encrypt",
             "CREATE": "badge-create",
             "BOOT": "badge-boot",
+            "INFO": "badge-keep",
         }
         for act in describe_actions(self._plan, host_probe=probe):
             row = make_action_row(Adw, act.target, act.description)
@@ -1728,14 +2034,51 @@ class ReviewPage(Gtk.Box):
         else:
             self._typed_wrap.set_visible(False)
 
+        # Automatic read-only shrink preflight before enabling Install on dual-boot shrink!
+        needs_shrink = self._plan.mode == "dual_boot" and not self._plan.use_free_space
+        if needs_shrink:
+            cur_key = (
+                (self._plan.dual_boot_partition, int(self._plan.shrink_to_bytes))
+                if self._plan.dual_boot_partition and self._plan.shrink_to_bytes is not None
+                else None
+            )
+            if cur_key is not None and cur_key == self._verified_shrink_key:
+                self._preflight_state = "passed"
+                self._preflight_box.set_visible(True)
+                self._preflight_box.remove_css_class("danger-box")
+                self._preflight_box.add_css_class("info-box")
+                self._preflight_status_lbl.set_label(
+                    f"✓ Partition {cur_key[0]} verified clean and safe to shrink (read-only)."
+                )
+                self._preflight_retry_btn.set_visible(False)
+            else:
+                self._start_auto_preflight()
+                return
+        else:
+            self._preflight_state = "na"
+            self._preflight_box.set_visible(False)
+
         self._on_confirm_changed()
 
     def is_confirmed(self) -> bool:
+        if self._blocking_errors:
+            return False
+        if self._preflight_state in ("running", "failed"):
+            return False
         if not self._confirm_check.get_active():
             return False
         if self._require_typed_disk:
             return self._typed_entry.get_text().strip() == self._plan.target_disk
         return True
+
+    def blocking_hint(self) -> str:
+        if self._blocking_errors:
+            return self._blocking_errors[0]
+        if self._preflight_state == "running":
+            return "Waiting for automatic read-only shrink preflight check..."
+        if self._preflight_state == "failed":
+            return "Shrink preflight failed — resolve the issue or return to Disk step."
+        return "Confirm the changes above to enable installation."
 
 
 # ─────────────────────────────────────────────────────────────────────────────
