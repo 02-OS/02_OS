@@ -3,6 +3,16 @@ use git2::{Repository, StatusOptions};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
+fn is_worktree_read_error(err: &git2::Error) -> bool {
+    matches!(
+        err.class(),
+        git2::ErrorClass::Os | git2::ErrorClass::Filesystem | git2::ErrorClass::Worktree
+    ) && matches!(
+        err.code(),
+        git2::ErrorCode::Locked | git2::ErrorCode::GenericError | git2::ErrorCode::NotFound
+    )
+}
+
 fn is_tracked_change(status: git2::Status) -> bool {
     status.is_wt_modified()
         || status.is_wt_deleted()
@@ -90,10 +100,14 @@ impl GitRepo {
         opts.renames_head_to_index(true);
         opts.renames_index_to_workdir(true);
 
-        let statuses = self
-            .repo
-            .statuses(Some(&mut opts))
-            .map_err(|e| AgentError::Git(format!("Failed to query status: {}", e)))?;
+        let statuses = match self.repo.statuses(Some(&mut opts)) {
+            Ok(statuses) => statuses,
+            Err(e) if is_worktree_read_error(&e) => {
+                let staged = self.staged_diff_paths().unwrap_or_default().len();
+                return Ok((false, staged, 0));
+            }
+            Err(e) => return Err(AgentError::Git(format!("Failed to query status: {}", e))),
+        };
 
         let mut modified = 0;
         let mut untracked = 0;
@@ -119,10 +133,13 @@ impl GitRepo {
         opts.recurse_untracked_dirs(true);
         opts.renames_head_to_index(true);
 
-        let statuses = self
-            .repo
-            .statuses(Some(&mut opts))
-            .map_err(|e| AgentError::Git(format!("Failed to query status: {}", e)))?;
+        let statuses = match self.repo.statuses(Some(&mut opts)) {
+            Ok(statuses) => statuses,
+            Err(e) if is_worktree_read_error(&e) => {
+                return Ok(String::from("unreadable-worktree"));
+            }
+            Err(e) => return Err(AgentError::Git(format!("Failed to query status: {}", e))),
+        };
 
         let mut entries = Vec::new();
         for entry in statuses.iter() {
@@ -150,10 +167,13 @@ impl GitRepo {
             .include_ignored(true)
             .recurse_untracked_dirs(true)
             .recurse_ignored_dirs(true);
-        let statuses = self
-            .repo
-            .statuses(Some(&mut opts))
-            .map_err(|e| AgentError::Git(format!("Failed to query status: {}", e)))?;
+        let statuses = match self.repo.statuses(Some(&mut opts)) {
+            Ok(statuses) => statuses,
+            Err(e) if is_worktree_read_error(&e) => {
+                return Ok(Vec::new());
+            }
+            Err(e) => return Err(AgentError::Git(format!("Failed to query status: {}", e))),
+        };
         let mut paths = Vec::new();
         for entry in statuses.iter() {
             let status = entry.status();
@@ -326,10 +346,18 @@ impl GitRepo {
         opts.renames_head_to_index(true);
         opts.renames_index_to_workdir(true);
 
-        let statuses = self
-            .repo
-            .statuses(Some(&mut opts))
-            .map_err(|e| AgentError::Git(format!("Failed to query diff statuses: {}", e)))?;
+        let statuses = match self.repo.statuses(Some(&mut opts)) {
+            Ok(statuses) => statuses,
+            Err(e) if is_worktree_read_error(&e) => {
+                return self.staged_diff_paths();
+            }
+            Err(e) => {
+                return Err(AgentError::Git(format!(
+                    "Failed to query diff statuses: {}",
+                    e
+                )))
+            }
+        };
 
         let mut diff_files = Vec::new();
         for entry in statuses.iter() {
@@ -343,23 +371,28 @@ impl GitRepo {
         Ok(diff_files)
     }
 
-    /// Retrieve hunk line ranges for all modified files in working tree vs HEAD.
-    pub fn get_diff_hunks(&self) -> Result<Vec<FileDiffHunks>> {
+    fn staged_diff_paths(&self) -> Result<Vec<String>> {
         let head_tree = match self.repo.head() {
             Ok(head) => head.peel_to_tree().ok(),
             Err(_) => None,
         };
-
-        let mut diff_opts = git2::DiffOptions::new();
-        diff_opts.include_untracked(false);
-
         let diff = self
             .repo
-            .diff_tree_to_workdir_with_index(head_tree.as_ref(), Some(&mut diff_opts))
-            .map_err(|e| AgentError::Git(format!("Failed to build diff: {}", e)))?;
+            .diff_tree_to_index(head_tree.as_ref(), None, None)
+            .map_err(|e| AgentError::Git(format!("Failed to build staged diff: {}", e)))?;
+        let mut paths = Vec::new();
+        for delta in diff.deltas() {
+            if let Some(p) = delta.new_file().path().or_else(|| delta.old_file().path()) {
+                paths.push(p.to_string_lossy().to_string());
+            }
+        }
+        Ok(paths)
+    }
 
+    fn collect_diff_hunks(
+        diff: &git2::Diff<'_>,
+    ) -> std::result::Result<Vec<FileDiffHunks>, git2::Error> {
         let file_hunks = std::cell::RefCell::new(Vec::<FileDiffHunks>::new());
-
         diff.foreach(
             &mut |delta, _| {
                 let path = delta
@@ -394,10 +427,54 @@ impl GitRepo {
                 true
             }),
             None,
-        )
-        .map_err(|e| AgentError::Git(format!("Failed to iterate diff: {}", e)))?;
-
+        )?;
         Ok(file_hunks.into_inner())
+    }
+
+    /// Retrieve hunk line ranges for all modified files in working tree vs HEAD.
+    pub fn get_diff_hunks(&self) -> Result<Vec<FileDiffHunks>> {
+        let head_tree = match self.repo.head() {
+            Ok(head) => head.peel_to_tree().ok(),
+            Err(_) => None,
+        };
+
+        let mut diff_opts = git2::DiffOptions::new();
+        diff_opts.include_untracked(false);
+
+        let diff = match self
+            .repo
+            .diff_tree_to_workdir_with_index(head_tree.as_ref(), Some(&mut diff_opts))
+        {
+            Ok(diff) => diff,
+            Err(e) if is_worktree_read_error(&e) => {
+                let staged = self
+                    .repo
+                    .diff_tree_to_index(head_tree.as_ref(), None, None)
+                    .map_err(|err| {
+                        AgentError::Git(format!("Failed to build staged diff: {}", err))
+                    })?;
+                return Self::collect_diff_hunks(&staged).map_err(|err| {
+                    AgentError::Git(format!("Failed to iterate staged diff: {}", err))
+                });
+            }
+            Err(e) => return Err(AgentError::Git(format!("Failed to build diff: {}", e))),
+        };
+
+        match Self::collect_diff_hunks(&diff) {
+            Ok(hunks) => Ok(hunks),
+            Err(e) if is_worktree_read_error(&e) => {
+                let staged = self
+                    .repo
+                    .diff_tree_to_index(head_tree.as_ref(), None, None)
+                    .map_err(|err| {
+                        AgentError::Git(format!("Failed to build staged diff: {}", err))
+                    })?;
+                Self::collect_diff_hunks(&staged).map_err(|err| {
+                    AgentError::Git(format!("Failed to iterate staged diff: {}", err))
+                })
+            }
+            Err(e) => Err(AgentError::Git(format!("Failed to iterate diff: {}", e))),
+        }
     }
 
     /// Paths added, modified, or deleted by one commit compared with its first parent.

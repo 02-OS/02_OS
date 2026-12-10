@@ -79,12 +79,21 @@ rewrite_preset() {
     function trim(s) {
       return rtrim(ltrim(s))
     }
-    function strip_inline_comment(raw,    i, ch, in_s, in_d, sq) {
+    function strip_inline_comment(raw,    i, ch, in_s, in_d, esc, sq) {
       sq = sprintf("%c", 39)
       in_s = 0
       in_d = 0
+      esc = 0
       for (i = 1; i <= length(raw); i++) {
         ch = substr(raw, i, 1)
+        if (esc) {
+          esc = 0
+          continue
+        }
+        if (ch == "\\" && !in_s) {
+          esc = 1
+          continue
+        }
         if (ch == sq && !in_d) {
           in_s = !in_s
         } else if (ch == "\"" && !in_s) {
@@ -95,31 +104,66 @@ rewrite_preset() {
       }
       return trim(raw)
     }
-    function unquote(raw,    val, first, last, sq) {
+    function unquote(raw,    val, i, len, ch, nxt, in_s, in_d, sq, out) {
       sq = sprintf("%c", 39)
       val = strip_inline_comment(raw)
-      if (length(val) >= 2) {
-        first = substr(val, 1, 1)
-        last = substr(val, length(val), 1)
-        if (first == last && (first == sq || first == "\"")) {
-          return substr(val, 2, length(val) - 2)
+      len = length(val)
+      in_s = 0
+      in_d = 0
+      out = ""
+      for (i = 1; i <= len; i++) {
+        ch = substr(val, i, 1)
+        if (in_s) {
+          if (ch == sq) {
+            in_s = 0
+          } else {
+            out = out ch
+          }
+        } else if (in_d) {
+          if (ch == "\\" && i < len) {
+            nxt = substr(val, i + 1, 1)
+            if (nxt == "\"" || nxt == "\\" || nxt == "$" || nxt == "`") {
+              out = out nxt
+              i++
+            } else {
+              out = out ch
+            }
+          } else if (ch == "\"") {
+            in_d = 0
+          } else {
+            out = out ch
+          }
+        } else {
+          if (ch == sq) {
+            in_s = 1
+          } else if (ch == "\"") {
+            in_d = 1
+          } else if (ch == "\\" && i < len) {
+            out = out substr(val, i + 1, 1)
+            i++
+          } else {
+            out = out ch
+          }
         }
       }
-      return val
+      return out
     }
-    function quoted(val,    sq) {
+    function quoted(val,    sq, esc_sq, out, i, ch) {
       sq = sprintf("%c", 39)
       val = trim(val)
-      while (length(val) > 0 && (substr(val, 1, 1) == "\"" || substr(val, 1, 1) == sq)) {
-        val = substr(val, 2)
+      if (val !~ /["\\$`]/) {
+        return "\"" val "\""
       }
-      while (length(val) > 0 && (substr(val, length(val), 1) == "\"" || substr(val, length(val), 1) == sq)) {
-        val = substr(val, 1, length(val) - 1)
+      esc_sq = sq "\\" sq sq
+      out = ""
+      for (i = 1; i <= length(val); i++) {
+        ch = substr(val, i, 1)
+        out = out (ch == sq ? esc_sq : ch)
       }
-      return "\"" val "\""
+      return sq out sq
     }
     # Remove any --splash <path> or --splash=<path> flags from an options string.
-    function strip_splash_flags(opts,    i, len, ch, tok, in_s, in_d, sq, skip_next, out) {
+    function strip_splash_flags(opts,    i, len, ch, tok, in_s, in_d, esc, sq, skip_next, out) {
       sq = sprintf("%c", 39)
       len = length(opts)
       i = 1
@@ -131,9 +175,16 @@ rewrite_preset() {
         tok = ""
         in_s = 0
         in_d = 0
+        esc = 0
         while (i <= len) {
           ch = substr(opts, i, 1)
-          if (ch == sq && !in_d) {
+          if (esc) {
+            tok = tok ch
+            esc = 0
+          } else if (ch == "\\" && !in_s) {
+            tok = tok ch
+            esc = 1
+          } else if (ch == sq && !in_d) {
             in_s = !in_s
             tok = tok ch
           } else if (ch == "\"" && !in_s) {
@@ -339,6 +390,12 @@ rewrite_preset() {
   ' "${preset}" > "${tmp}"; then
     rm -f -- "${tmp}"
     return 1
+  fi
+
+  if ! bash -n -- "${tmp}" >/dev/null 2>&1; then
+    rm -f -- "${tmp}"
+    echo "02os-apply-boot-splash: rewritten preset failed bash syntax check: ${preset}" >&2
+    exit 1
   fi
 
   if grep -Fq -- "splash-arch.bmp" "${tmp}" || grep -Eq '^[[:space:]]*[^#[:space:]][^=]*_options=.*--splash' "${tmp}"; then

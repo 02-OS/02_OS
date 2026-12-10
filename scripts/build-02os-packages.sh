@@ -127,6 +127,15 @@ for name in "${supported[@]}"; do
 done
 
 mkdir -- "$output"
+if [[ "${OS02_PACKAGE_STAGE_ONLY:-0}" == 1 ]]; then
+    if [[ -f "$work/02os-source.tar.gz" ]]; then
+        install -m644 "$work/02os-source.tar.gz" "$output/02os-source.tar.gz"
+    fi
+    cp -a "$work/recipes" "$output/recipes"
+    printf '%s\n' "$revision" > "$output/source-revision"
+    printf '%s\n' "$worktree" > "$output/worktree-build"
+    exit 0
+fi
 docker run --rm \
     --mount "type=bind,src=$work,dst=/input,readonly" \
     --mount "type=bind,src=$output,dst=/output" \

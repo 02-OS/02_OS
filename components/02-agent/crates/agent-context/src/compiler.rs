@@ -70,12 +70,20 @@ impl ContextCompiler {
         let short_head = truncate_chars(&head_commit_str, 7);
 
         let completed = db.completed_index(repo_id)?;
-        let index_fresh = completed.is_some_and(|state| {
-            state.head_commit == repo_info.head_commit
-                && state.fingerprint == RepoScanner::new(root, config).fingerprint()
-        });
+        let fp_outcome = RepoScanner::new(root, config).fingerprint_detailed();
+        let index_fresh = fp_outcome.is_complete()
+            && completed.is_some_and(|state| {
+                state.head_commit == repo_info.head_commit
+                    && state.fingerprint == fp_outcome.fingerprint
+            });
         let staleness_str = if index_fresh {
             format!("fresh against indexed snapshot ({})", short_head)
+        } else if !fp_outcome.is_complete() {
+            format!(
+                "index incomplete against HEAD ({}) [{} unreadable path(s)]; existing evidence preserved; fix permissions and run 02 index",
+                short_head,
+                fp_outcome.unreadable_paths.len()
+            )
         } else {
             format!(
                 "index stale against HEAD ({}) [{} modified tracked files]; run 02 index",

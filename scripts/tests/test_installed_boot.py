@@ -645,6 +645,47 @@ class HardwareDefaultsTests(unittest.TestCase):
             self.assertIn('fallback_options="-S autodetect"', text)
             self.assertIn("PRESETS=('default' 'fallback') # keep comment", text)
 
+    def test_boot_splash_preserves_custom_quoted_options_and_validates_bash_syntax(self):
+        script = Path(__file__).resolve().parents[2] / "profile/airootfs/usr/local/bin/02os-apply-boot-splash"
+        with tempfile.TemporaryDirectory(prefix="02os-quoted-preset-") as tmp:
+            root = Path(tmp)
+            preset_dir = root / "etc/mkinitcpio.d"
+            preset_dir.mkdir(parents=True)
+            preset = preset_dir / "linux.preset"
+            preset.write_text(
+                'ALL_kver="/boot/vmlinuz-linux"\n'
+                "PRESETS=('default')\n"
+                'default_uki="/efi/EFI/Linux/arch-linux.efi"\n'
+                "default_options='--splash /usr/share/systemd/bootctl/splash-arch.bmp --cmdline \"/etc/kernel/my cmdline\"'\n"
+                'fallback_options="--splash=/usr/share/systemd/bootctl/splash-arch.bmp --cmdline \\"/etc/kernel/bob\'s cmdline\\""\n',
+                encoding="utf-8",
+            )
+            self.assertEqual(subprocess.run(["bash", "-n", str(preset)], check=False).returncode, 0)
+            res = subprocess.run([str(script), str(root)], text=True, capture_output=True, check=False)
+            self.assertEqual(res.returncode, 0, res.stderr + res.stdout)
+            self.assertEqual(subprocess.run(["bash", "-n", str(preset)], check=False).returncode, 0)
+            sourced = subprocess.run(
+                [
+                    "bash",
+                    "-c",
+                    f'source "{preset}"; printf "%s\\n%s\\n%s\\n" "$default_options" "$fallback_options" "$fallback_uki"',
+                ],
+                text=True,
+                capture_output=True,
+                check=True,
+            ).stdout.splitlines()
+            self.assertEqual(sourced[0], '--cmdline "/etc/kernel/my cmdline"')
+            self.assertEqual(sourced[1], '-S autodetect --cmdline "/etc/kernel/bob\'s cmdline"')
+            self.assertEqual(sourced[2], "/efi/EFI/Linux/arch-linux-fallback.efi")
+
+            # A preset whose rewritten form fails bash -n must not be replaced.
+            broken = preset_dir / "broken.preset"
+            original = "PRESETS=('default'\ndefault_options=\"--splash /usr/share/systemd/bootctl/splash-arch.bmp\"\n"
+            broken.write_text(original, encoding="utf-8")
+            bad_res = subprocess.run([str(script), str(root)], text=True, capture_output=True, check=False)
+            self.assertNotEqual(bad_res.returncode, 0)
+            self.assertEqual(broken.read_text(encoding="utf-8"), original)
+
     def test_configure_systemd_boot_loader_hides_menu_and_preserves_entries(self):
         loader_script = Path(__file__).resolve().parents[2] / "profile/airootfs/usr/local/bin/02os-configure-boot-loader"
         sample = "default @saved\ntimeout 3\nconsole-mode max\neditor no\n"

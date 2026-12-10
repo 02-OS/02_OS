@@ -64,19 +64,26 @@ pub fn execute(json_output: bool) -> Result<()> {
 
     let diff_files = git_repo.get_diff_files()?;
     let completed = db.completed_index(&repo_info.id)?;
-    let index_phase = completed
-        .as_ref()
-        .map(|state| agent_core::phase_label(&state.phase).to_string())
-        .unwrap_or_else(|| "idle".to_string());
-    let is_index_fresh = completed.is_some_and(|state| {
-        state.head_commit == repo_info.head_commit
-            && state.fingerprint
-                == RepoScanner::new(
-                    &repo_root,
-                    agent_core::RepoConfig::load_or_default(&repo_root),
-                )
-                .fingerprint()
-    });
+    let fp_outcome = RepoScanner::new(
+        &repo_root,
+        agent_core::RepoConfig::load_or_default(&repo_root),
+    )
+    .fingerprint_detailed();
+    let index_phase = if !fp_outcome.is_complete() {
+        "stale".to_string()
+    } else if let Some(ref state) = completed {
+        agent_core::phase_label(&state.phase).to_string()
+    } else if stats.total_files > 0 {
+        "stale".to_string()
+    } else {
+        "idle".to_string()
+    };
+    let is_index_fresh = fp_outcome.is_complete()
+        && completed.is_some_and(|state| {
+            state.head_commit == repo_info.head_commit
+                && state.fingerprint == fp_outcome.fingerprint
+        });
+    let unreadable_paths = &fp_outcome.unreadable_paths;
 
     if json_output {
         let out = json!({
@@ -100,6 +107,9 @@ pub fn execute(json_output: bool) -> Result<()> {
             "last_indexed_commit": stats.last_indexed_commit,
             "last_indexed_at": stats.last_indexed_at,
             "is_index_fresh": is_index_fresh,
+            "index_incomplete": !unreadable_paths.is_empty(),
+            "unreadable_count": unreadable_paths.len(),
+            "unreadable_paths": unreadable_paths,
             "index_phase": index_phase,
             "watching": watching,
             "daemon_available": daemon_available,
@@ -172,10 +182,29 @@ pub fn execute(json_output: bool) -> Result<()> {
             "  Index Freshness:  {}",
             if is_index_fresh {
                 "Fresh (matches the completed index snapshot)".to_string()
+            } else if !unreadable_paths.is_empty() {
+                format!(
+                    "Incomplete ({} unreadable path(s); existing evidence preserved; fix permissions and run '02 index')",
+                    unreadable_paths.len()
+                )
             } else {
                 "Stale (changes detected; run '02 index')".to_string()
             }
         );
+        if !unreadable_paths.is_empty() {
+            let preview: Vec<&str> = unreadable_paths
+                .iter()
+                .take(5)
+                .map(|p| {
+                    if p.relative_path.is_empty() {
+                        "."
+                    } else {
+                        p.relative_path.as_str()
+                    }
+                })
+                .collect();
+            println!("  Unreadable Paths: {}", preview.join(", "));
+        }
         println!(
             "  Last Indexed At:  {}",
             stats

@@ -1,12 +1,15 @@
 use agent_core::{
     config::RepoConfig,
     contain::{contains_symlink, hash_indexed_file_canon, read_indexed_bytes_canon},
+    error::AgentError,
     types::{FileKind, IndexedFile, Language, SecretPattern},
 };
 use chrono::Utc;
 use ignore::WalkBuilder;
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::borrow::Cow;
+use std::collections::BTreeMap;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
@@ -98,6 +101,69 @@ pub struct ScannedFile {
     pub content: Option<String>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UnreadablePath {
+    pub relative_path: String,
+    pub is_dir: bool,
+    pub reason: String,
+}
+
+impl UnreadablePath {
+    /// True when this unreadable entry is `candidate` itself or an ancestor directory of `candidate`.
+    pub fn covers_path(&self, candidate: &str) -> bool {
+        if self.relative_path.is_empty() {
+            return true;
+        }
+        if candidate == self.relative_path {
+            return true;
+        }
+        if self.is_dir {
+            let prefix = self.relative_path.trim_end_matches('/');
+            return candidate
+                .strip_prefix(prefix)
+                .is_some_and(|rest| rest.starts_with('/'));
+        }
+        false
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct ScanOutcome {
+    pub readable_files: Vec<ScannedFile>,
+    pub configured_skips: Vec<String>,
+    pub unreadable_paths: Vec<UnreadablePath>,
+}
+
+impl ScanOutcome {
+    pub fn is_complete(&self) -> bool {
+        self.unreadable_paths.is_empty()
+    }
+
+    pub fn covers_unreadable(&self, relative_path: &str) -> bool {
+        self.unreadable_paths
+            .iter()
+            .any(|entry| entry.covers_path(relative_path))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FingerprintOutcome {
+    pub fingerprint: String,
+    pub unreadable_paths: Vec<UnreadablePath>,
+}
+
+impl FingerprintOutcome {
+    pub fn is_complete(&self) -> bool {
+        self.unreadable_paths.is_empty()
+    }
+}
+
+struct WalkOutcome {
+    candidates: Vec<(PathBuf, String, Language, FileKind, u64)>,
+    configured_skips: Vec<String>,
+    unreadable_paths: Vec<UnreadablePath>,
+}
+
 impl RepoScanner {
     /// Hash the exact scan inputs, independent of mtimes and enumeration order.
     pub fn scan_fingerprint(scanned: &[ScannedFile], config: &RepoConfig) -> String {
@@ -110,12 +176,13 @@ impl RepoScanner {
                 )
             })
             .collect();
-        Self::hash_fingerprint_pairs(pairs, config)
+        Self::hash_fingerprint_pairs(pairs, config, &[])
     }
 
     fn hash_fingerprint_pairs<'a>(
         mut pairs: Vec<(&'a str, &'a str)>,
         config: &RepoConfig,
+        unreadable: &[UnreadablePath],
     ) -> String {
         let mut hash = Sha256::new();
         hash.update(b"02-index-snapshot-v1\0");
@@ -128,24 +195,58 @@ impl RepoScanner {
             hash.update(file_hash.as_bytes());
             hash.update([0]);
         }
+        if !unreadable.is_empty() {
+            hash.update(b"02-index-incomplete-v1\0");
+            for item in unreadable {
+                hash.update(item.relative_path.as_bytes());
+                hash.update([0]);
+                hash.update(if item.is_dir { b"d" } else { b"f" });
+                hash.update([0]);
+            }
+        }
         hex::encode(hash.finalize())
     }
 
-    pub fn fingerprint(&self) -> String {
+    pub fn fingerprint_detailed(&self) -> FingerprintOutcome {
         let max_bytes = self.config.max_file_size_kb * 1024;
+        let walk = self.walk_candidate_files();
         let mut entries: Vec<(String, String)> = Vec::new();
-        for (path, rel_path, _, _, _) in self.walk_candidate_files() {
-            let Ok(hash) = hash_indexed_file_canon(&self.root, &self.root_canon, &path, max_bytes)
-            else {
-                continue;
-            };
-            entries.push((rel_path, hash));
+        let mut unreadable_paths = walk.unreadable_paths;
+        for (path, rel_path, _, _, _) in walk.candidates {
+            match hash_indexed_file_canon(&self.root, &self.root_canon, &path, max_bytes) {
+                Ok(hash) => entries.push((rel_path, hash)),
+                Err(AgentError::Io(err)) if err.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(AgentError::Io(err)) => {
+                    unreadable_paths.push(UnreadablePath {
+                        relative_path: rel_path,
+                        is_dir: false,
+                        reason: err.to_string(),
+                    });
+                }
+                Err(AgentError::Security(_)) => continue,
+                Err(err) => {
+                    unreadable_paths.push(UnreadablePath {
+                        relative_path: rel_path,
+                        is_dir: false,
+                        reason: err.to_string(),
+                    });
+                }
+            }
         }
+        let unreadable_paths = dedup_unreadable(unreadable_paths);
         let pairs: Vec<(&str, &str)> = entries
             .iter()
             .map(|(p, h)| (p.as_str(), h.as_str()))
             .collect();
-        Self::hash_fingerprint_pairs(pairs, &self.config)
+        let fingerprint = Self::hash_fingerprint_pairs(pairs, &self.config, &unreadable_paths);
+        FingerprintOutcome {
+            fingerprint,
+            unreadable_paths,
+        }
+    }
+
+    pub fn fingerprint(&self) -> String {
+        self.fingerprint_detailed().fingerprint
     }
 
     pub fn new<P: AsRef<Path>>(root: P, config: RepoConfig) -> Self {
@@ -160,7 +261,78 @@ impl RepoScanner {
         }
     }
 
-    fn walk_candidate_files(&self) -> Vec<(PathBuf, String, Language, FileKind, u64)> {
+    fn record_walk_error(&self, err: &ignore::Error, out: &mut Vec<UnreadablePath>) {
+        self.record_walk_error_inner(err, None, out);
+    }
+
+    fn record_walk_error_inner(
+        &self,
+        err: &ignore::Error,
+        inherited_path: Option<&Path>,
+        out: &mut Vec<UnreadablePath>,
+    ) {
+        match err {
+            ignore::Error::Partial(errors) => {
+                for inner in errors {
+                    self.record_walk_error_inner(inner, inherited_path, out);
+                }
+            }
+            ignore::Error::WithPath { path, err: inner } => {
+                self.record_walk_error_inner(inner, Some(path.as_path()), out);
+            }
+            ignore::Error::WithDepth { err: inner, .. }
+            | ignore::Error::WithLineNumber { err: inner, .. } => {
+                self.record_walk_error_inner(inner, inherited_path, out);
+            }
+            ignore::Error::Io(io_err) => {
+                if io_err.kind() == std::io::ErrorKind::NotFound {
+                    return;
+                }
+                let Some(path) = inherited_path else {
+                    out.push(UnreadablePath {
+                        relative_path: String::new(),
+                        is_dir: true,
+                        reason: io_err.to_string(),
+                    });
+                    return;
+                };
+                if path.components().any(|c| c.as_os_str() == ".git") {
+                    return;
+                }
+                if self.config.exclude_secrets && SecretPattern::is_secret(path) {
+                    return;
+                }
+                let rel = match path.strip_prefix(&self.root) {
+                    Ok(rel) => rel,
+                    Err(_) => {
+                        out.push(UnreadablePath {
+                            relative_path: String::new(),
+                            is_dir: true,
+                            reason: io_err.to_string(),
+                        });
+                        return;
+                    }
+                };
+                if !rel.as_os_str().is_empty() && matches_compiled_ignores(rel, &self.ignore_rules)
+                {
+                    return;
+                }
+                let rel_path = rel.to_string_lossy().to_string();
+                let is_dir = rel_path.is_empty()
+                    || std::fs::symlink_metadata(path)
+                        .map(|m| m.is_dir())
+                        .unwrap_or(true);
+                out.push(UnreadablePath {
+                    relative_path: rel_path,
+                    is_dir,
+                    reason: io_err.to_string(),
+                });
+            }
+            _ => {}
+        }
+    }
+
+    fn walk_candidate_files(&self) -> WalkOutcome {
         let mut builder = WalkBuilder::new(&self.root);
         builder.hidden(false); // allow inspecting dotfiles like .gitignore
         builder.git_ignore(true);
@@ -175,18 +347,45 @@ impl RepoScanner {
             Err(_) => false,
         });
 
+        let mut unreadable_paths = Vec::new();
+        let mut configured_skips = Vec::new();
+
         let agent_ignore = self.root.join(".02agentignore");
-        if !contains_symlink(&self.root, Path::new(".02agentignore"))
-            && std::fs::symlink_metadata(&agent_ignore).is_ok_and(|m| m.file_type().is_file())
-        {
-            builder.add_custom_ignore_filename(".02agentignore");
+        if !contains_symlink(&self.root, Path::new(".02agentignore")) {
+            match std::fs::symlink_metadata(&agent_ignore) {
+                Ok(meta) if meta.file_type().is_file() => {
+                    if let Err(io_err) = std::fs::File::open(&agent_ignore) {
+                        if io_err.kind() != std::io::ErrorKind::NotFound {
+                            unreadable_paths.push(UnreadablePath {
+                                relative_path: ".02agentignore".to_string(),
+                                is_dir: false,
+                                reason: io_err.to_string(),
+                            });
+                        }
+                    } else {
+                        builder.add_custom_ignore_filename(".02agentignore");
+                    }
+                }
+                Ok(_) => {}
+                Err(io_err) if io_err.kind() == std::io::ErrorKind::NotFound => {}
+                Err(io_err) => {
+                    unreadable_paths.push(UnreadablePath {
+                        relative_path: ".02agentignore".to_string(),
+                        is_dir: false,
+                        reason: io_err.to_string(),
+                    });
+                }
+            }
         }
 
         let mut files = Vec::new();
         for result in builder.build() {
             let entry = match result {
                 Ok(e) => e,
-                Err(_) => continue,
+                Err(err) => {
+                    self.record_walk_error(&err, &mut unreadable_paths);
+                    continue;
+                }
             };
             let path = entry.path();
             let file_type = match entry.file_type() {
@@ -199,9 +398,6 @@ impl RepoScanner {
             if path.components().any(|c| c.as_os_str() == ".git") {
                 continue;
             }
-            if self.config.exclude_secrets && SecretPattern::is_secret(path) {
-                continue;
-            }
             let rel = match path.strip_prefix(&self.root) {
                 Ok(rel) => rel,
                 Err(_) => continue,
@@ -210,7 +406,12 @@ impl RepoScanner {
                 Some(text) => text.to_string(),
                 None => continue,
             };
+            if self.config.exclude_secrets && SecretPattern::is_secret(path) {
+                configured_skips.push(rel_path);
+                continue;
+            }
             if matches_compiled_ignores(rel, &self.ignore_rules) {
+                configured_skips.push(rel_path);
                 continue;
             }
 
@@ -220,24 +421,54 @@ impl RepoScanner {
             if (kind == FileKind::Test && !self.config.index_tests)
                 || (kind == FileKind::Documentation && !self.config.index_docs)
             {
+                configured_skips.push(rel_path);
                 continue;
             }
             let size = entry.metadata().map(|m| m.len()).unwrap_or(0);
             files.push((path.to_path_buf(), rel_path, language, kind, size));
         }
-        files
+        WalkOutcome {
+            candidates: files,
+            configured_skips,
+            unreadable_paths: dedup_unreadable(unreadable_paths),
+        }
     }
 
-    /// Walk repository and gather indexable files respecting gitignore, 02agentignore, and security rules.
-    pub fn scan(&self) -> Vec<ScannedFile> {
+    /// Walk repository and separate readable files, configured skips, and unreadable paths.
+    pub fn scan_detailed(&self) -> ScanOutcome {
         let max_bytes = self.config.max_file_size_kb * 1024;
+        let walk = self.walk_candidate_files();
         let mut scanned = Vec::new();
+        let mut configured_skips = walk.configured_skips;
+        let mut unreadable_paths = walk.unreadable_paths;
 
-        for (path, rel_path, language, kind, _) in self.walk_candidate_files() {
+        for (path, rel_path, language, kind, _) in walk.candidates {
             let bytes =
                 match read_indexed_bytes_canon(&self.root, &self.root_canon, &path, max_bytes) {
                     Ok(bytes) => bytes,
-                    Err(_) => continue,
+                    Err(AgentError::Io(err)) if err.kind() == std::io::ErrorKind::NotFound => {
+                        continue
+                    }
+                    Err(AgentError::Io(err)) => {
+                        unreadable_paths.push(UnreadablePath {
+                            relative_path: rel_path,
+                            is_dir: false,
+                            reason: err.to_string(),
+                        });
+                        continue;
+                    }
+                    Err(AgentError::Security(_)) => {
+                        configured_skips.push(rel_path);
+                        continue;
+                    }
+                    Err(err) => {
+                        unreadable_paths.push(UnreadablePath {
+                            relative_path: rel_path,
+                            is_dir: false,
+                            reason: err.to_string(),
+                        });
+                        continue;
+                    }
                 };
             let size = bytes.len() as u64;
             let mut hasher = Sha256::new();
@@ -271,7 +502,16 @@ impl RepoScanner {
             });
         }
 
-        scanned
+        ScanOutcome {
+            readable_files: scanned,
+            configured_skips,
+            unreadable_paths: dedup_unreadable(unreadable_paths),
+        }
+    }
+
+    /// Walk repository and gather indexable files respecting gitignore, 02agentignore, and security rules.
+    pub fn scan(&self) -> Vec<ScannedFile> {
+        self.scan_detailed().readable_files
     }
 
     fn classify_kind(rel_path: &str, language: Language) -> FileKind {
@@ -381,4 +621,19 @@ fn path_has_dir_component(rel_path: &str, names: &[&str]) -> bool {
         }
     }
     false
+}
+
+fn dedup_unreadable(items: Vec<UnreadablePath>) -> Vec<UnreadablePath> {
+    let mut by_path: BTreeMap<String, UnreadablePath> = BTreeMap::new();
+    for item in items {
+        by_path
+            .entry(item.relative_path.clone())
+            .and_modify(|existing| {
+                if item.is_dir {
+                    existing.is_dir = true;
+                }
+            })
+            .or_insert(item);
+    }
+    by_path.into_values().collect()
 }

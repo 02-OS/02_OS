@@ -57,7 +57,8 @@ fn add_cognify_export_and_supersede() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
     git_repo(root);
-    let db = IndexDatabase::open(root.join("index.sqlite")).unwrap();
+    let db_dir = tempfile::tempdir().unwrap();
+    let db = IndexDatabase::open(db_dir.path().join("index.sqlite")).unwrap();
     let mut handle = RepoHandle::open_with_db(root, db).unwrap();
 
     static HITS: AtomicUsize = AtomicUsize::new(0);
@@ -204,7 +205,8 @@ fn ontology_can_reject_call_edges() {
         "edge_kinds = [\"owns\"]\n",
     )
     .unwrap();
-    let db = IndexDatabase::open(root.join("index.sqlite")).unwrap();
+    let db_dir = tempfile::tempdir().unwrap();
+    let db = IndexDatabase::open(db_dir.path().join("index.sqlite")).unwrap();
     let mut handle = RepoHandle::open_with_db(root, db).unwrap();
     add_pipeline(
         &mut handle,
@@ -280,7 +282,8 @@ fn index_pipeline_resolves_calls_imports_and_purges_removed_files() {
     static HITS: AtomicUsize = AtomicUsize::new(0);
     let mut extra = TaskRegistry::new();
     extra.register(CountingTask { hits: &HITS });
-    let db = IndexDatabase::open(root.join("index.sqlite")).unwrap();
+    let db_dir = tempfile::tempdir().unwrap();
+    let db = IndexDatabase::open(db_dir.path().join("index.sqlite")).unwrap();
     let mut handle = RepoHandle::open_with_db(root, db).unwrap();
     let added = index_pipeline(&mut handle, true, &extra).unwrap();
     assert_eq!(HITS.load(Ordering::SeqCst), 1);
@@ -370,7 +373,8 @@ fn pasted_text_respects_size_limit_and_redacts_tokens() {
     git_repo(root);
     fs::create_dir_all(root.join(".02agent")).unwrap();
     fs::write(root.join(".02agent/config.toml"), "max_file_size_kb = 1\n").unwrap();
-    let db = IndexDatabase::open(root.join("index.sqlite")).unwrap();
+    let db_dir = tempfile::tempdir().unwrap();
+    let db = IndexDatabase::open(db_dir.path().join("index.sqlite")).unwrap();
     let mut handle = RepoHandle::open_with_db(root, db).unwrap();
     let too_big = add_pipeline(
         &mut handle,
@@ -444,7 +448,8 @@ fn cognify_drops_deleted_and_moved_symbol_nodes() {
     );
     commit_file(root, "deleted_file.rs", "fn deleted_file_symbol() {}\n");
 
-    let db = IndexDatabase::open(root.join("index.sqlite")).unwrap();
+    let db_dir = tempfile::tempdir().unwrap();
+    let db = IndexDatabase::open(db_dir.path().join("index.sqlite")).unwrap();
     let mut handle = RepoHandle::open_with_db(root, db).unwrap();
     let added = index_pipeline(&mut handle, true, &TaskRegistry::new()).unwrap();
     cognify_pipeline(&mut handle, true, None, &TaskRegistry::new()).unwrap();
@@ -518,7 +523,9 @@ fn read_only_open_does_not_advance_index_metadata() {
     let root = dir.path();
     git_repo(root);
     let first = head_commit(root);
-    let db = IndexDatabase::open(root.join("index.sqlite")).unwrap();
+    let db_dir = tempfile::tempdir().unwrap();
+    let db_path = db_dir.path().join("index.sqlite");
+    let db = IndexDatabase::open(&db_path).unwrap();
     let mut handle = RepoHandle::open_with_db(root, db).unwrap();
     index_pipeline(&mut handle, true, &TaskRegistry::new()).unwrap();
     let indexed = handle.db.get_stats(&handle.info.id).unwrap();
@@ -528,7 +535,7 @@ fn read_only_open_does_not_advance_index_metadata() {
     commit_file(root, "src/next.rs", "pub fn next_definition() {}\n");
     let second = head_commit(root);
     assert_ne!(second, first);
-    let db = IndexDatabase::open(root.join("index.sqlite")).unwrap();
+    let db = IndexDatabase::open(&db_path).unwrap();
     let handle = RepoHandle::open_with_db(root, db).unwrap();
     let exported = export_graph(&handle, None, GraphExportFormat::Json).unwrap();
     assert!(exported.contains("target") || exported.contains("caller") || !exported.is_empty());
@@ -540,7 +547,7 @@ fn read_only_open_does_not_advance_index_metadata() {
     assert_eq!(after_open.last_indexed_at, Some(indexed_at));
 
     std::thread::sleep(std::time::Duration::from_millis(5));
-    let db = IndexDatabase::open(root.join("index.sqlite")).unwrap();
+    let db = IndexDatabase::open(&db_path).unwrap();
     let mut handle = RepoHandle::open_with_db(root, db).unwrap();
     index_pipeline(&mut handle, true, &TaskRegistry::new()).unwrap();
     let after_index = handle.db.get_stats(&handle.info.id).unwrap();
@@ -559,7 +566,8 @@ fn git_history_redacts_synthetic_tokens() {
     let token = format!("ghp_{}", "x".repeat(36));
     commit_message(root, &format!("rotate {token} now"), &["src/lib.rs"], &[]);
 
-    let db = IndexDatabase::open(root.join("index.sqlite")).unwrap();
+    let db_dir = tempfile::tempdir().unwrap();
+    let db = IndexDatabase::open(db_dir.path().join("index.sqlite")).unwrap();
     let mut handle = RepoHandle::open_with_db(root, db).unwrap();
     let added = add_pipeline(
         &mut handle,
@@ -602,7 +610,8 @@ fn scoped_callers_keep_their_identity_through_catalog_and_graph_projection() {
         let root = dir.path();
         git_repo(root);
         commit_file(root, file, code);
-        let db = IndexDatabase::open(root.join("index.sqlite")).unwrap();
+        let db_dir = tempfile::tempdir().unwrap();
+    let db = IndexDatabase::open(db_dir.path().join("index.sqlite")).unwrap();
         let mut handle = RepoHandle::open_with_db(root, db).unwrap();
         let report = index_pipeline(&mut handle, true, &TaskRegistry::new()).unwrap();
         let check = |handle: &RepoHandle| {
@@ -651,7 +660,8 @@ fn excluded_symbol_nodes_do_not_leave_dangling_caller_edges() {
         "node_kinds = [\"file\", \"name\", \"chunk\"]\nedge_kinds = [\"calls\", \"owns\"]\n",
     )
     .unwrap();
-    let db = IndexDatabase::open(root.join("index.sqlite")).unwrap();
+    let db_dir = tempfile::tempdir().unwrap();
+    let db = IndexDatabase::open(db_dir.path().join("index.sqlite")).unwrap();
     let mut handle = RepoHandle::open_with_db(root, db).unwrap();
     let report = index_pipeline(&mut handle, true, &TaskRegistry::new()).unwrap();
     let nodes = handle.db.list_nodes(&report.dataset_id).unwrap();
@@ -662,4 +672,170 @@ fn excluded_symbol_nodes_do_not_leave_dangling_caller_edges() {
         .iter()
         .all(|edge| nodes.iter().any(|node| node.id == edge.src_id)
             && nodes.iter().any(|node| node.id == edge.dst_id)));
+}
+
+#[cfg(unix)]
+#[test]
+fn unreadable_files_and_dirs_preserve_evidence_and_withhold_fresh_status() {
+    use agent_index::RepoScanner;
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    git_repo(root);
+    commit_file(root, "src/keep.rs", "pub fn keep_marker() -> i32 { 1 }\n");
+    commit_file(
+        root,
+        "src/locked_dir/nested.rs",
+        "pub fn nested_marker() -> i32 { 2 }\n",
+    );
+    commit_file(
+        root,
+        "src/remove_me.rs",
+        "pub fn removed_marker() -> i32 { 3 }\n",
+    );
+
+    let db_dir = tempfile::tempdir().unwrap();
+    let db = IndexDatabase::open(db_dir.path().join("index.sqlite")).unwrap();
+    let mut handle = RepoHandle::open_with_db(root, db).unwrap();
+
+    // 1. Initial index succeeds and certifies a Fresh completed snapshot.
+    let initial = index_pipeline(&mut handle, true, &TaskRegistry::new()).unwrap();
+    assert!(!initial.incomplete);
+    assert!(initial.unreadable_paths.is_empty());
+    let initial_state = handle.db.completed_index(&handle.info.id).unwrap();
+    assert!(initial_state.is_some());
+    let initial_fp = RepoScanner::new(root, handle.config.clone()).fingerprint_detailed();
+    assert!(initial_fp.is_complete());
+    assert_eq!(
+        initial_state.as_ref().unwrap().fingerprint,
+        initial_fp.fingerprint
+    );
+
+    // 2. Make one file and one subdirectory unreadable, while genuinely deleting another file.
+    let keep_path = root.join("src/keep.rs");
+    let locked_dir = root.join("src/locked_dir");
+    let remove_path = root.join("src/remove_me.rs");
+    fs::set_permissions(&keep_path, fs::Permissions::from_mode(0o000)).unwrap();
+    fs::set_permissions(&locked_dir, fs::Permissions::from_mode(0o000)).unwrap();
+    fs::remove_file(&remove_path).unwrap();
+
+    // Guard against environments running as uid 0 where chmod 000 remains readable.
+    if fs::read(&keep_path).is_ok() {
+        fs::set_permissions(&keep_path, fs::Permissions::from_mode(0o644)).unwrap();
+        fs::set_permissions(&locked_dir, fs::Permissions::from_mode(0o755)).unwrap();
+        return;
+    }
+
+    // Incremental refresh preserves unreadable file & directory evidence, deletes truly absent file,
+    // and withholds completion / Fresh status.
+    let partial = index_pipeline(&mut handle, false, &TaskRegistry::new()).unwrap();
+    assert!(partial.incomplete);
+    assert!(
+        partial
+            .unreadable_paths
+            .iter()
+            .any(|p| p.relative_path == "src/keep.rs"),
+        "expected src/keep.rs in {:?}",
+        partial.unreadable_paths
+    );
+    assert!(
+        partial
+            .unreadable_paths
+            .iter()
+            .any(|p| p.relative_path == "src/locked_dir" && p.is_dir),
+        "expected src/locked_dir in {:?}",
+        partial.unreadable_paths
+    );
+    assert!(
+        handle
+            .db
+            .completed_index(&handle.info.id)
+            .unwrap()
+            .is_none(),
+        "incomplete refresh must withhold completed_index certification"
+    );
+    let partial_fp = RepoScanner::new(root, handle.config.clone()).fingerprint_detailed();
+    assert!(!partial_fp.is_complete());
+
+    let files_after: Vec<String> = handle
+        .db
+        .list_files(&handle.info.id)
+        .unwrap()
+        .into_iter()
+        .map(|f| f.relative_path)
+        .collect();
+    assert!(files_after.iter().any(|p| p == "src/keep.rs"));
+    assert!(files_after.iter().any(|p| p == "src/locked_dir/nested.rs"));
+    assert!(!files_after.iter().any(|p| p == "src/remove_me.rs"));
+
+    let syms_after: Vec<String> = handle
+        .db
+        .list_symbols(handle.info.id.as_str())
+        .unwrap()
+        .into_iter()
+        .map(|s| s.name)
+        .collect();
+    assert!(syms_after.iter().any(|n| n == "keep_marker"));
+    assert!(syms_after.iter().any(|n| n == "nested_marker"));
+    assert!(!syms_after.iter().any(|n| n == "removed_marker"));
+
+    let points_after: Vec<String> = handle
+        .db
+        .list_datapoints(&partial.dataset_id)
+        .unwrap()
+        .into_iter()
+        .map(|p| p.provenance.path)
+        .collect();
+    assert!(points_after.iter().any(|p| p == "src/keep.rs"));
+    assert!(points_after.iter().any(|p| p == "src/locked_dir/nested.rs"));
+    assert!(!points_after.iter().any(|p| p == "src/remove_me.rs"));
+
+    // Even a full refresh must preserve existing evidence for unreadable paths and withhold Fresh.
+    let partial_full = index_pipeline(&mut handle, true, &TaskRegistry::new()).unwrap();
+    assert!(partial_full.incomplete);
+    assert!(handle
+        .db
+        .completed_index(&handle.info.id)
+        .unwrap()
+        .is_none());
+    let syms_after_full: Vec<String> = handle
+        .db
+        .list_symbols(handle.info.id.as_str())
+        .unwrap()
+        .into_iter()
+        .map(|s| s.name)
+        .collect();
+    assert!(syms_after_full.iter().any(|n| n == "keep_marker"));
+    assert!(syms_after_full.iter().any(|n| n == "nested_marker"));
+
+    // 3. Restore readability, edit recovered file, and confirm Fresh status is restored.
+    fs::set_permissions(&locked_dir, fs::Permissions::from_mode(0o755)).unwrap();
+    fs::set_permissions(&keep_path, fs::Permissions::from_mode(0o644)).unwrap();
+    fs::write(
+        &keep_path,
+        "pub fn keep_marker() -> i32 { 1 }\npub fn keep_recovered() -> i32 { 42 }\n",
+    )
+    .unwrap();
+
+    let recovered = index_pipeline(&mut handle, false, &TaskRegistry::new()).unwrap();
+    assert!(!recovered.incomplete);
+    assert!(recovered.unreadable_paths.is_empty());
+    let recovered_state = handle.db.completed_index(&handle.info.id).unwrap();
+    assert!(recovered_state.is_some());
+    let recovered_fp = RepoScanner::new(root, handle.config.clone()).fingerprint_detailed();
+    assert!(recovered_fp.is_complete());
+    assert_eq!(
+        recovered_state.unwrap().fingerprint,
+        recovered_fp.fingerprint
+    );
+    let syms_recovered: Vec<String> = handle
+        .db
+        .list_symbols(handle.info.id.as_str())
+        .unwrap()
+        .into_iter()
+        .map(|s| s.name)
+        .collect();
+    assert!(syms_recovered.iter().any(|n| n == "keep_recovered"));
+    assert!(syms_recovered.iter().any(|n| n == "nested_marker"));
 }

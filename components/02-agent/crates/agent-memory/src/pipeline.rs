@@ -5,7 +5,7 @@ use agent_core::{
 use agent_git::GitRepo;
 use agent_index::{
     commit_node_id, file_node_id, name_node_id, session_node_id, symbol_node_id, GraphExportFormat,
-    IndexDatabase, NewDataPoint, PutPoint, RepoScanner, ScannedFile,
+    IndexDatabase, NewDataPoint, PutPoint, RepoScanner, ScannedFile, UnreadablePath,
 };
 use agent_parser::CodeExtractor;
 use std::collections::{HashMap, HashSet};
@@ -133,7 +133,9 @@ impl RepoHandle {
             full,
             sources,
             text,
+            scan_loaded: false,
             scanned: Vec::new(),
+            unreadable_paths: Vec::new(),
             files_updated: 0,
             datapoints_inserted: 0,
             datapoints_unchanged: 0,
@@ -156,7 +158,9 @@ pub struct TaskContext<'a> {
     pub full: bool,
     pub sources: Vec<SourceKind>,
     pub text: Option<String>,
+    pub scan_loaded: bool,
     pub scanned: Vec<ScannedFile>,
+    pub unreadable_paths: Vec<UnreadablePath>,
     pub files_updated: usize,
     pub datapoints_inserted: usize,
     pub datapoints_unchanged: usize,
@@ -179,6 +183,8 @@ pub struct AddReport {
     pub datapoints_inserted: usize,
     pub datapoints_unchanged: usize,
     pub staleness: Option<crate::StalenessReport>,
+    pub incomplete: bool,
+    pub unreadable_paths: Vec<UnreadablePath>,
 }
 
 pub struct CognifyReport {
@@ -187,6 +193,8 @@ pub struct CognifyReport {
     pub edges: usize,
     pub chunks: usize,
     pub symbols: usize,
+    pub incomplete: bool,
+    pub unreadable_paths: Vec<UnreadablePath>,
 }
 
 struct SyncCatalog;
@@ -203,10 +211,10 @@ impl Task for SyncCatalog {
     }
 
     fn run(&self, ctx: &mut TaskContext) -> Result<()> {
-        if ctx.scanned.is_empty() {
+        if !ctx.scan_loaded {
             load_scan(ctx)?;
         }
-        let (symbols, references) = if ctx.full {
+        let (symbols, references) = if ctx.full && ctx.unreadable_paths.is_empty() {
             extract_symbols(&ctx.scanned)
         } else {
             let existing = ctx.db.list_files(&ctx.info.id)?;
@@ -223,17 +231,20 @@ impl Task for SyncCatalog {
             let mut changed = Vec::new();
             for item in &ctx.scanned {
                 current.insert(item.file.relative_path.clone());
-                let dirty = match existing_map.get(&item.file.relative_path) {
-                    Some(hash) => hash != &item.file.file_hash,
-                    None => true,
-                };
+                let dirty = ctx.full
+                    || match existing_map.get(&item.file.relative_path) {
+                        Some(hash) => hash != &item.file.file_hash,
+                        None => true,
+                    };
                 if dirty || identity_upgrades.contains(&item.file.relative_path) {
                     changed.push(item.clone());
                 }
             }
             let deleted: Vec<String> = existing_map
                 .keys()
-                .filter(|path| !current.contains(*path))
+                .filter(|path| {
+                    !current.contains(*path) && !is_covered_unreadable(path, &ctx.unreadable_paths)
+                })
                 .cloned()
                 .collect();
             let extracted = extract_symbols(&changed);
@@ -265,7 +276,7 @@ impl Task for RecordFiles {
     }
 
     fn run(&self, ctx: &mut TaskContext) -> Result<()> {
-        if ctx.scanned.is_empty() {
+        if !ctx.scan_loaded {
             load_scan(ctx)?;
         }
         let commit = ctx.info.head_commit.clone();
@@ -647,7 +658,7 @@ impl Task for WriteChunks {
     }
 
     fn run(&self, ctx: &mut TaskContext) -> Result<()> {
-        if ctx.scanned.is_empty() {
+        if !ctx.scan_loaded {
             load_scan(ctx)?;
         }
         let commit = ctx.info.head_commit.clone();
@@ -816,6 +827,8 @@ pub fn add_pipeline(
         datapoints_inserted: ctx.datapoints_inserted,
         datapoints_unchanged: ctx.datapoints_unchanged,
         staleness: None,
+        incomplete: !ctx.unreadable_paths.is_empty(),
+        unreadable_paths: ctx.unreadable_paths,
     })
 }
 
@@ -843,6 +856,8 @@ pub fn cognify_pipeline(
         edges: ctx.edges_written,
         chunks: ctx.chunks_written,
         symbols: ctx.symbols_written,
+        incomplete: !ctx.unreadable_paths.is_empty(),
+        unreadable_paths: ctx.unreadable_paths,
     })
 }
 
@@ -868,6 +883,7 @@ pub fn index_pipeline(
         run_projection(&mut ctx)?;
         extra.run(&mut ctx)?;
         let fingerprint = RepoScanner::scan_fingerprint(&ctx.scanned, ctx.config);
+        let incomplete = !ctx.unreadable_paths.is_empty();
         (
             AddReport {
                 dataset_id: ctx.dataset.id.clone(),
@@ -875,6 +891,8 @@ pub fn index_pipeline(
                 datapoints_inserted: ctx.datapoints_inserted,
                 datapoints_unchanged: ctx.datapoints_unchanged,
                 staleness: None,
+                incomplete,
+                unreadable_paths: ctx.unreadable_paths,
             },
             fingerprint,
         )
@@ -895,6 +913,11 @@ pub fn index_pipeline(
             "Repository HEAD changed during indexing; retry the index".into(),
         ));
     }
+    if report.incomplete {
+        // Withhold completion/fresh status while unreadable paths prevent a full scan.
+        let _ = publish_index_phase("stale");
+        return Ok(report);
+    }
     handle.db.complete_index(&info, &fingerprint)?;
     let _ = publish_index_phase("complete");
     Ok(report)
@@ -913,14 +936,22 @@ fn run_projection(ctx: &mut TaskContext) -> Result<()> {
 }
 
 fn project_stages(ctx: &mut TaskContext) -> Result<()> {
-    if ctx.scanned.is_empty() {
+    if !ctx.scan_loaded {
         load_scan(ctx)?;
     }
-    let keep: Vec<String> = ctx
+    let mut keep_set: HashSet<String> = ctx
         .scanned
         .iter()
         .map(|item| item.file.relative_path.clone())
         .collect();
+    if !ctx.unreadable_paths.is_empty() {
+        for existing in ctx.db.list_files(&ctx.info.id)? {
+            if is_covered_unreadable(&existing.relative_path, &ctx.unreadable_paths) {
+                keep_set.insert(existing.relative_path);
+            }
+        }
+    }
+    let keep: Vec<String> = keep_set.into_iter().collect();
     ctx.db
         .delete_catalog_absent_points(&ctx.dataset.id, &keep)?;
     ProjectGraph.run(ctx)?;
@@ -939,9 +970,14 @@ pub fn export_graph(
     handle.db.export_graph(&dataset.id, format)
 }
 
+fn is_covered_unreadable(path: &str, unreadable: &[UnreadablePath]) -> bool {
+    unreadable.iter().any(|entry| entry.covers_path(path))
+}
+
 fn load_scan(ctx: &mut TaskContext) -> Result<()> {
     let scanner = RepoScanner::new(ctx.root, ctx.config.clone());
-    let mut scanned = scanner.scan();
+    let outcome = scanner.scan_detailed();
+    let mut scanned = outcome.readable_files;
     let blobs = ctx.git.list_blob_ids().unwrap_or_default();
     for item in &mut scanned {
         if let Some(blob) = blobs.get(&item.file.relative_path) {
@@ -949,6 +985,8 @@ fn load_scan(ctx: &mut TaskContext) -> Result<()> {
         }
     }
     ctx.scanned = scanned;
+    ctx.unreadable_paths = outcome.unreadable_paths;
+    ctx.scan_loaded = true;
     Ok(())
 }
 

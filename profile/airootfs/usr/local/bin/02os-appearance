@@ -6,6 +6,7 @@ import configparser
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -50,6 +51,20 @@ THEME_META = {
 
 DEFAULT_DATA_DIR = Path("/usr/share/02os/appearance")
 SYSTEM_MARKER = Path("/etc/02os/appearance")
+
+MANAGED_CSS_FILENAME = "02os-appearance.css"
+MANAGED_CSS_BEGIN = "/* BEGIN 02OS-APPEARANCE-MANAGED (do not edit between markers) */"
+MANAGED_CSS_END = "/* END 02OS-APPEARANCE-MANAGED */"
+MANAGED_CSS_BLOCK = (
+    f"{MANAGED_CSS_BEGIN}\n"
+    f'@import url("{MANAGED_CSS_FILENAME}");\n'
+    f"{MANAGED_CSS_END}\n"
+)
+MANAGED_CSS_BLOCK_RE = re.compile(
+    r"/\*\s*BEGIN 02OS-APPEARANCE-MANAGED[^\n]*\*/\r?\n.*?\r?\n/\*\s*END 02OS-APPEARANCE-MANAGED\s*\*/\r?\n(?:\r?\n)?",
+    re.DOTALL,
+)
+CHARSET_LINE_RE = re.compile(r"^(@charset\s+[^;]+;\r?\n)", re.IGNORECASE)
 
 SCHEMA_DOCK = "org.gnome.shell.extensions.dash-to-dock"
 SCHEMA_POP = "org.gnome.shell.extensions.pop-shell"
@@ -305,8 +320,88 @@ def set_auto_tiling_live(enabled, pop_settings=None):
     return ok, "gsettings" if ok else err
 
 
-def apply_theme_files(theme, data_dir=None, config_dir=None):
-    """Install the selected theme's GTK 3/4 and GNOME Shell CSS into ~/.config."""
+def _known_preset_css_texts(src_root, filename):
+    texts = []
+    if not src_root:
+        return texts
+    for code in VALID_THEMES:
+        candidate = Path(src_root) / code / filename
+        if candidate.is_file():
+            try:
+                texts.append(candidate.read_text(encoding="utf-8"))
+            except OSError:
+                continue
+    texts.sort(key=len, reverse=True)
+    return texts
+
+
+def _strip_managed_css(existing_text, known_presets=()):
+    """Remove 02os-appearance managed block or exact legacy managed preset CSS, preserving user CSS verbatim."""
+    if not existing_text:
+        return ""
+    if MANAGED_CSS_BLOCK_RE.search(existing_text):
+        return MANAGED_CSS_BLOCK_RE.sub("", existing_text)
+
+    stripped_existing = existing_text.strip()
+    for preset in known_presets:
+        preset_stripped = preset.strip()
+        if not preset_stripped:
+            continue
+        if stripped_existing == preset_stripped:
+            return ""
+        if existing_text.startswith(preset):
+            remainder = existing_text[len(preset):]
+            if remainder.startswith("\r\n"):
+                remainder = remainder[2:]
+            elif remainder.startswith("\n"):
+                remainder = remainder[1:]
+            return remainder
+    return existing_text
+
+
+def _merge_managed_css(user_css):
+    """Place the managed @import block at the top (after @charset if present) so user rules below override cleanly."""
+    if not user_css:
+        return MANAGED_CSS_BLOCK
+    match = CHARSET_LINE_RE.match(user_css)
+    if match:
+        return match.group(1) + MANAGED_CSS_BLOCK + "\n" + user_css[match.end():]
+    return MANAGED_CSS_BLOCK + "\n" + user_css
+
+
+def _write_managed_stylesheet(entrypoint_path, managed_bytes, known_presets=()):
+    managed_path = entrypoint_path.parent / MANAGED_CSS_FILENAME
+    atomic_write_bytes(managed_path, managed_bytes)
+    existing_text = ""
+    if entrypoint_path.is_file():
+        existing_text = entrypoint_path.read_text(encoding="utf-8")
+    user_css = _strip_managed_css(existing_text, known_presets=known_presets)
+    merged = _merge_managed_css(user_css)
+    atomic_write_bytes(entrypoint_path, merged.encode("utf-8"))
+
+
+def _remove_managed_stylesheet(entrypoint_path, known_presets=(), managed_controls_bytes=None):
+    managed_path = entrypoint_path.parent / MANAGED_CSS_FILENAME
+    had_managed = managed_path.is_file()
+    if had_managed:
+        managed_path.unlink()
+
+    controls_path = entrypoint_path.parent / "gtk-window-controls.css"
+    if controls_path.is_file() and (
+        managed_controls_bytes is not None and controls_path.read_bytes() == managed_controls_bytes
+    ):
+        controls_path.unlink()
+
+    if entrypoint_path.is_file():
+        existing_text = entrypoint_path.read_text(encoding="utf-8")
+        remaining = _strip_managed_css(existing_text, known_presets=known_presets)
+        if remaining.strip() == "":
+            entrypoint_path.unlink()
+        elif remaining != existing_text:
+            atomic_write_bytes(entrypoint_path, remaining.encode("utf-8"))
+
+
+def _resolve_preset_assets(theme, data_dir=None):
     if theme not in VALID_THEMES:
         raise ValueError(f"Theme must be one of {', '.join(VALID_THEMES)} (got {theme!r})")
     src_root = resolve_data_dir(data_dir)
@@ -324,26 +419,81 @@ def apply_theme_files(theme, data_dir=None, config_dir=None):
     shell_src = preset_dir / "shell.css"
     if not gtk_src.is_file() or not shell_src.is_file():
         raise FileNotFoundError(f"Incomplete theme preset {theme} in {preset_dir}")
+    return src_root, preset_dir, gtk_src, shell_src, controls_src
+
+
+def apply_theme_files(theme, data_dir=None, config_dir=None, write_marker=True):
+    """Install the selected theme's GTK 3/4 and GNOME Shell CSS non-destructively into ~/.config."""
+    src_root, preset_dir, gtk_src, shell_src, controls_src = _resolve_preset_assets(
+        theme, data_dir=data_dir
+    )
 
     cfg = resolve_config_dir(config_dir)
     gtk_bytes = gtk_src.read_bytes()
     shell_bytes = shell_src.read_bytes()
     controls_bytes = controls_src.read_bytes() if controls_src else None
+    known_gtk = _known_preset_css_texts(src_root, "gtk.css")
+    known_shell = _known_preset_css_texts(src_root, "shell.css")
 
     for subdir in ("gtk-3.0", "gtk-4.0"):
-        atomic_write_bytes(cfg / subdir / "gtk.css", gtk_bytes)
         if controls_bytes is not None:
             atomic_write_bytes(cfg / subdir / "gtk-window-controls.css", controls_bytes)
-    atomic_write_bytes(cfg / "gnome-shell" / "gnome-shell.css", shell_bytes)
-    atomic_write_bytes(cfg / "02os" / "appearance", f"{theme}\n".encode("utf-8"))
+        _write_managed_stylesheet(cfg / subdir / "gtk.css", gtk_bytes, known_presets=known_gtk)
+    _write_managed_stylesheet(
+        cfg / "gnome-shell" / "gnome-shell.css", shell_bytes, known_presets=known_shell
+    )
+    if write_marker:
+        atomic_write_bytes(cfg / "02os" / "appearance", f"{theme}\n".encode("utf-8"))
     return preset_dir
 
 
+def reset_theme_files(data_dir=None, config_dir=None):
+    """Remove only 02os-appearance managed CSS and markers while preserving user custom CSS verbatim."""
+    src_root = resolve_data_dir(data_dir)
+    cfg = resolve_config_dir(config_dir)
+    known_gtk = _known_preset_css_texts(src_root, "gtk.css")
+    known_shell = _known_preset_css_texts(src_root, "shell.css")
+    controls_candidates = (
+        src_root / "gtk-window-controls.css",
+        src_root / "base" / "gtk-window-controls.css",
+        src_root / "02" / "gtk-window-controls.css",
+    )
+    controls_src = next((p for p in controls_candidates if p.is_file()), None)
+    controls_bytes = controls_src.read_bytes() if controls_src else None
+
+    for subdir in ("gtk-3.0", "gtk-4.0"):
+        _remove_managed_stylesheet(
+            cfg / subdir / "gtk.css",
+            known_presets=known_gtk,
+            managed_controls_bytes=controls_bytes,
+        )
+    _remove_managed_stylesheet(
+        cfg / "gnome-shell" / "gnome-shell.css",
+        known_presets=known_shell,
+        managed_controls_bytes=None,
+    )
+    marker = cfg / "02os" / "appearance"
+    if marker.is_file():
+        marker.unlink()
+    return {"ok": True, "reset": True, "active_theme": read_active_theme(config_dir=cfg)}
+
+
+def reset_theme(data_dir=None, config_dir=None, apply_dconf=True):
+    result = reset_theme_files(data_dir=data_dir, config_dir=config_dir)
+    if apply_dconf:
+        trigger_shell_theme_reload()
+    return result
+
+
 def apply_theme(theme, data_dir=None, config_dir=None, button_side="right", apply_dconf=True):
-    """Apply preset 01, 02, or 03 cleanly (CSS + marker + live gsettings)."""
-    preset_dir = apply_theme_files(theme, data_dir=data_dir, config_dir=config_dir)
+    """Apply preset 01, 02, or 03 cleanly, committing the active marker only when required writes succeed."""
+    _src_root, preset_dir, _gtk_src, _shell_src, _controls_src = _resolve_preset_assets(
+        theme, data_dir=data_dir
+    )
+    attempted_keys = []
     applied_keys = []
     failed_keys = []
+
     if apply_dconf:
         dconf_file = preset_dir / "dconf"
         if not dconf_file.is_file():
@@ -363,11 +513,26 @@ def apply_theme(theme, data_dir=None, config_dir=None, button_side="right", appl
                     value = f"'{layout_for_side(button_side)}'"
             if schema == SCHEMA_DOCK and key == "background-color" and color_scheme == "prefer-light":
                 value = f"'{DOCK_BG_LIGHT}'"
+            full_key = f"{schema}.{key}"
+            attempted_keys.append(full_key)
             ok, err = gsettings_set_checked(schema, key, value)
             if ok:
-                applied_keys.append(f"{schema}.{key}")
+                applied_keys.append(full_key)
             else:
-                failed_keys.append({"key": f"{schema}.{key}", "error": err})
+                failed_keys.append({"key": full_key, "error": err})
+
+        if failed_keys:
+            return {
+                "ok": False,
+                "theme": theme,
+                "active_theme": read_active_theme(config_dir=config_dir),
+                "css_only": False,
+                "attempted_keys": attempted_keys,
+                "applied_keys": applied_keys,
+                "failed_keys": failed_keys,
+            }
+
+        apply_theme_files(theme, data_dir=data_dir, config_dir=config_dir, write_marker=True)
 
         if shutil.which("gnome-extensions"):
             for uuid in CORE_O2OS_EXTENSIONS:
@@ -379,7 +544,26 @@ def apply_theme(theme, data_dir=None, config_dir=None, button_side="right", appl
                     check=False,
                 )
         trigger_shell_theme_reload()
-    return {"theme": theme, "applied_keys": applied_keys, "failed_keys": failed_keys}
+        return {
+            "ok": True,
+            "theme": theme,
+            "active_theme": theme,
+            "css_only": False,
+            "attempted_keys": attempted_keys,
+            "applied_keys": applied_keys,
+            "failed_keys": [],
+        }
+
+    apply_theme_files(theme, data_dir=data_dir, config_dir=config_dir, write_marker=True)
+    return {
+        "ok": True,
+        "theme": theme,
+        "active_theme": theme,
+        "css_only": True,
+        "attempted_keys": [],
+        "applied_keys": [],
+        "failed_keys": [],
+    }
 
 
 def set_keep_awake(enabled):
@@ -392,12 +576,35 @@ def set_keep_awake(enabled):
         (SCHEMA_SESSION, "idle-delay", idle),
         (SCHEMA_POWER, "idle-dim", dim),
     )
+    attempted = []
+    applied = []
     failed = []
     for schema, key, literal in writes:
+        full_key = f"{schema}.{key}"
+        attempted.append(full_key)
         ok, err = gsettings_set_checked(schema, key, literal)
-        if not ok:
-            failed.append({"key": f"{schema}.{key}", "error": err})
-    return failed
+        if ok:
+            applied.append(full_key)
+        else:
+            failed.append({"key": full_key, "error": err})
+    ok = len(failed) == 0
+    return {
+        "ok": ok,
+        "requested": bool(enabled),
+        "keep_awake": bool(enabled) if ok else False,
+        "attempted_keys": attempted,
+        "applied_keys": applied,
+        "failed_keys": failed,
+    }
+
+
+def _format_failed_keys(failed_keys):
+    parts = []
+    for item in failed_keys:
+        key = item.get("key", "unknown")
+        err = item.get("error", "write failed")
+        parts.append(f"{key} ({err})")
+    return "; ".join(parts)
 
 
 def collect_status(config_dir=None):
@@ -1716,14 +1923,20 @@ def launch_gui(data_dir=None, config_dir=None):
                     button_side="keep",
                     apply_dconf=True,
                 )
-                self._active_theme = code
+                self._active_theme = read_active_theme(config_dir=self._config_dir)
                 self._sync_from_system()
                 failed = res.get("failed_keys") or []
-                if failed:
-                    self._toast(f"Applied preset {code} ({len(failed)} setting(s) failed to write)")
+                if not res.get("ok", True) or failed:
+                    first_err = failed[0].get("error", "") if failed else ""
+                    suffix = f": {first_err}" if first_err else ""
+                    self._toast(
+                        f"Could not apply preset {code} ({len(failed)} setting write(s) failed{suffix})"
+                    )
                 else:
                     self._toast(f"Applied preset {code}")
             except Exception as error:
+                self._active_theme = read_active_theme(config_dir=self._config_dir)
+                self._sync_from_system()
                 self._toast(f"Failed to apply preset {code}: {error}")
 
         def _on_reset_clicked(self, _btn):
@@ -1746,22 +1959,26 @@ def launch_gui(data_dir=None, config_dir=None):
             if response != "reset":
                 return
             try:
+                target_theme = self._active_theme
                 res = apply_theme(
-                    self._active_theme,
+                    target_theme,
                     data_dir=self._data_dir,
                     config_dir=self._config_dir,
                     button_side="right",
                     apply_dconf=True,
                 )
+                self._active_theme = read_active_theme(config_dir=self._config_dir)
                 self._sync_from_system()
                 failed = res.get("failed_keys") or []
-                if failed:
+                if not res.get("ok", True) or failed:
                     self._toast(
-                        f"Reset preset {self._active_theme} with {len(failed)} failed write(s)"
+                        f"Could not reset preset {target_theme} ({len(failed)} setting write(s) failed)"
                     )
                 else:
-                    self._toast(f"Reset preset {self._active_theme} defaults (buttons on right)")
+                    self._toast(f"Reset preset {target_theme} defaults (buttons on right)")
             except Exception as error:
+                self._active_theme = read_active_theme(config_dir=self._config_dir)
+                self._sync_from_system()
                 self._toast(f"Reset failed: {error}")
 
         def _on_select_color(self, mode):
@@ -2046,18 +2263,34 @@ def launch_gui(data_dir=None, config_dir=None):
                 return
             enabled = switch.get_active()
             mode = "nothing" if enabled else "suspend"
+            writes_ok = []
             if self._s_power:
-                self._safe_set(self._s_power, "set_string", "sleep-inactive-ac-type", mode, "AC Sleep")
-                self._safe_set(
-                    self._s_power, "set_string", "sleep-inactive-battery-type", mode, "Battery Sleep"
+                writes_ok.append(
+                    self._safe_set(self._s_power, "set_string", "sleep-inactive-ac-type", mode, "AC Sleep")
                 )
-                self._safe_set(self._s_power, "set_boolean", "idle-dim", not enabled, "Dim Screen")
+                writes_ok.append(
+                    self._safe_set(
+                        self._s_power, "set_string", "sleep-inactive-battery-type", mode, "Battery Sleep"
+                    )
+                )
+                writes_ok.append(
+                    self._safe_set(self._s_power, "set_boolean", "idle-dim", not enabled, "Dim Screen")
+                )
+            else:
+                writes_ok.append(False)
             if self._s_session:
-                self._safe_set(
-                    self._s_session, "set_uint", "idle-delay", 0 if enabled else 300, "Screen Blank"
+                writes_ok.append(
+                    self._safe_set(
+                        self._s_session, "set_uint", "idle-delay", 0 if enabled else 300, "Screen Blank"
+                    )
                 )
+            else:
+                writes_ok.append(False)
             self._sync_from_system()
-            self._toast("Keep Awake enabled" if enabled else "Restored automatic sleep")
+            if all(writes_ok):
+                self._toast("Keep Awake enabled" if enabled else "Restored automatic sleep")
+            else:
+                self._toast("Could not update Keep Awake (one or more settings failed to write)")
 
         def _set_power_sleep(self, key, keep_awake):
             if not self._syncing and self._s_power:
@@ -2140,7 +2373,14 @@ def main(argv=None):
         help="Print current appearance status as JSON and exit",
     )
     parser.add_argument(
+        "--reset",
+        action="store_true",
+        help="Remove 02os-appearance managed CSS blocks and files while preserving custom user CSS",
+    )
+    parser.add_argument(
+        "--css-only",
         "--no-gsettings",
+        dest="css_only",
         action="store_true",
         help="Only write CSS files and appearance marker (skip gsettings)",
     )
@@ -2159,45 +2399,84 @@ def main(argv=None):
     args = parser.parse_args(argv)
 
     did_cli = False
+    exit_code = 0
+    if args.reset:
+        result = reset_theme(
+            data_dir=args.data_dir,
+            config_dir=args.config_dir,
+            apply_dconf=not args.css_only,
+        )
+        print(json.dumps(result))
+        did_cli = True
     if args.apply:
         result = apply_theme(
             args.apply,
             data_dir=args.data_dir,
             config_dir=args.config_dir,
             button_side=args.button_side,
-            apply_dconf=not args.no_gsettings,
+            apply_dconf=not args.css_only,
         )
         print(json.dumps(result))
+        if not result.get("ok", False):
+            print(
+                f"Error: failed to apply preset {args.apply}; GSettings write failures: "
+                f"{_format_failed_keys(result.get('failed_keys', []))}",
+                file=sys.stderr,
+            )
+            exit_code = 1
         did_cli = True
     if args.buttons:
-        failed = []
-        if not args.no_gsettings:
-            ok, err = gsettings_set_checked(
-                SCHEMA_WM_PREFS, "button-layout", f"'{layout_for_side(args.buttons)}'"
+        if args.css_only:
+            print(
+                "Error: --buttons requires GSettings and cannot be combined with --css-only/--no-gsettings",
+                file=sys.stderr,
             )
-            if not ok:
-                failed.append({"key": f"{SCHEMA_WM_PREFS}.button-layout", "error": err})
+            return 1
+        failed = []
+        ok, err = gsettings_set_checked(
+            SCHEMA_WM_PREFS, "button-layout", f"'{layout_for_side(args.buttons)}'"
+        )
+        if not ok:
+            failed.append({"key": f"{SCHEMA_WM_PREFS}.button-layout", "error": err})
         print(
             json.dumps(
                 {
+                    "ok": len(failed) == 0,
                     "button_side": args.buttons,
                     "button_layout": layout_for_side(args.buttons),
                     "failed_keys": failed,
                 }
             )
         )
+        if failed:
+            print(
+                f"Error: failed to update window button layout: {_format_failed_keys(failed)}",
+                file=sys.stderr,
+            )
+            exit_code = 1
         did_cli = True
     if args.keep_awake:
-        failed = []
-        if not args.no_gsettings:
-            failed = set_keep_awake(args.keep_awake == "on")
-        print(json.dumps({"keep_awake": args.keep_awake == "on", "failed_keys": failed}))
+        if args.css_only:
+            print(
+                "Error: --keep-awake requires GSettings and cannot be combined with --css-only/--no-gsettings",
+                file=sys.stderr,
+            )
+            return 1
+        result = set_keep_awake(args.keep_awake == "on")
+        print(json.dumps(result))
+        if not result.get("ok", False):
+            print(
+                f"Error: failed to set Keep Awake ({args.keep_awake}); GSettings write failures: "
+                f"{_format_failed_keys(result.get('failed_keys', []))}",
+                file=sys.stderr,
+            )
+            exit_code = 1
         did_cli = True
     if args.status:
         print(json.dumps(collect_status(config_dir=args.config_dir), indent=2))
         did_cli = True
     if did_cli:
-        return 0
+        return exit_code
     return launch_gui(data_dir=args.data_dir, config_dir=args.config_dir)
 
 

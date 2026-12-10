@@ -34,7 +34,10 @@ pub fn execute(full: bool, json_output: bool) -> Result<()> {
 
     if json_output {
         let out = json!({
-            "status": "success",
+            "status": if added.incomplete { "incomplete" } else { "success" },
+            "incomplete": added.incomplete,
+            "unreadable_count": added.unreadable_paths.len(),
+            "unreadable_paths": added.unreadable_paths,
             "mode": if full { "full" } else { "incremental" },
             "files_updated": added.files_updated,
             "total_files": stats.total_files,
@@ -51,9 +54,20 @@ pub fn execute(full: bool, json_output: bool) -> Result<()> {
         println!("{}", serde_json::to_string_pretty(&out)?);
     } else {
         println!(
-            "02 Agent Runtime: Indexing Complete ({})",
+            "02 Agent Runtime: Indexing {} ({})",
+            if added.incomplete {
+                "Incomplete"
+            } else {
+                "Complete"
+            },
             if full { "full" } else { "incremental" }
         );
+        if added.incomplete {
+            println!(
+                "  Warning:         {} path(s) could not be read; existing evidence was preserved and Fresh status was withheld",
+                added.unreadable_paths.len()
+            );
+        }
         println!("  Files Updated:   {}", added.files_updated);
         println!("  Total Indexed:   {}", stats.total_files);
         println!("  Source Files:    {}", stats.source_files);

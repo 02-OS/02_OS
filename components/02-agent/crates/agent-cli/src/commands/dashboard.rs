@@ -195,9 +195,11 @@ fn render_page(path: &Path) -> String {
     match read_snapshot(path) {
         Ok(snapshot) => page_from(&snapshot, ""),
         Err(message) => {
-            let mut fallback = Snapshot::default();
-            fallback.index_phase = "idle".to_string();
-            fallback.watched_count = "0".to_string();
+            let mut fallback = Snapshot {
+                index_phase: "idle".to_string(),
+                watched_count: "0".to_string(),
+                ..Default::default()
+            };
             if let Some(dir) = path.parent() {
                 fallback.watched_repos = read_watched_repos(dir);
                 fallback.memories = read_local_memories(dir);
@@ -211,9 +213,11 @@ fn render_status_json(path: &Path) -> String {
     match read_snapshot(path) {
         Ok(snapshot) => snapshot_to_json(&snapshot, None).to_string(),
         Err(message) => {
-            let mut fallback = Snapshot::default();
-            fallback.index_phase = "idle".to_string();
-            fallback.watched_count = "0".to_string();
+            let mut fallback = Snapshot {
+                index_phase: "idle".to_string(),
+                watched_count: "0".to_string(),
+                ..Default::default()
+            };
             if let Some(dir) = path.parent() {
                 fallback.watched_repos = read_watched_repos(dir);
                 fallback.memories = read_local_memories(dir);
@@ -800,9 +804,7 @@ h2 {
       <span id="phase-pill" class="pill "#,
     );
     body.push_str(phase_cls);
-    body.push_str(
-        r#""><span class="dot"></span><span id="phase-text">Phase "#,
-    );
+    body.push_str(r#""><span class="dot"></span><span id="phase-text">Phase "#);
     body.push_str(&escape(phase));
     body.push_str(
         r#"</span></span>

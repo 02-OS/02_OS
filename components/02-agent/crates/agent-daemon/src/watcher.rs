@@ -150,9 +150,10 @@ impl RepoWatcher {
             .as_ref()
             .is_none_or(|state| state.head_commit != repo_info.head_commit);
         let config = agent_core::RepoConfig::load_or_default(repo_path);
-        let current_fingerprint = RepoScanner::new(repo_path, config).fingerprint();
+        let fp_outcome = RepoScanner::new(repo_path, config).fingerprint_detailed();
+        let current_fingerprint = fp_outcome.fingerprint.clone();
         let previous_head = stats.last_indexed_commit.clone();
-        let dirty_changed = {
+        let dirty_changed = !fp_outcome.is_complete() || {
             let fps = self.fingerprint_lock();
             match fps.get(&repo_info.id) {
                 Some(fp) => {
@@ -178,16 +179,23 @@ impl RepoWatcher {
 
         let mut handle = RepoHandle::open(repo_path)?;
         let indexed = index_pipeline(&mut handle, false, &TaskRegistry::new());
-        if let Err(err) = indexed {
-            handle.db.invalidate_index(&handle.info.id)?;
-            let mut info = handle.info.clone();
-            info.head_commit = previous_head;
-            let _ = handle.db.update_repo_info(&info);
-            return Err(err);
-        }
+        let report = match indexed {
+            Ok(report) => report,
+            Err(err) => {
+                handle.db.invalidate_index(&handle.info.id)?;
+                let mut info = handle.info.clone();
+                info.head_commit = previous_head;
+                let _ = handle.db.update_repo_info(&info);
+                return Err(err);
+            }
+        };
 
-        self.fingerprint_lock()
-            .insert(repo_info.id, current_fingerprint);
+        if !report.incomplete && fp_outcome.is_complete() {
+            self.fingerprint_lock()
+                .insert(repo_info.id, current_fingerprint);
+        } else {
+            self.fingerprint_lock().remove(&repo_info.id);
+        }
         Ok(())
     }
 

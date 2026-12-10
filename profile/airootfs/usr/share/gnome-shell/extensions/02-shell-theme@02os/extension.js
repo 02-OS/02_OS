@@ -10,6 +10,9 @@ const LAYOUT_SCHEMA = 'org.gnome.shell.extensions.o2os-layout';
 const DEBOUNCE_MS = 120;
 const BAR_STYLE_CLASSES = ['o2os-bar-glass', 'o2os-bar-frosted', 'o2os-bar-solid'];
 const VALID_BAR_STYLES = new Set(['glass', 'frosted', 'solid']);
+const WATCHED_CSS_FILES = new Set(['gnome-shell.css', '02os-appearance.css']);
+const IMPORT_LINE_RE = /^[ \t]*@import\s+(?:url\(\s*(?:"([^"]+)"|'([^']+)'|([^)\s]+))\s*\)|"([^"]+)"|'([^']+)')\s*;/gm;
+const MAX_IMPORT_DEPTH = 8;
 const WATCH_EVENTS = new Set([
     Gio.FileMonitorEvent.CHANGES_DONE_HINT,
     Gio.FileMonitorEvent.CREATED,
@@ -87,9 +90,9 @@ export default class ZeroTwoShellThemeExtension extends Extension {
             this._dirMonitorId = this._dirMonitor.connect('changed', (_mon, file, otherFile, eventType) => {
                 const name = file?.get_basename?.() ?? '';
                 const otherName = otherFile?.get_basename?.() ?? '';
-                const renamedIn = eventType === Gio.FileMonitorEvent.RENAMED &&
-                    (name === 'gnome-shell.css' || otherName === 'gnome-shell.css');
-                if (renamedIn || (WATCH_EVENTS.has(eventType) && (name === 'gnome-shell.css' || otherName === 'gnome-shell.css')))
+                const touchesWatched = WATCHED_CSS_FILES.has(name) || WATCHED_CSS_FILES.has(otherName);
+                const renamedIn = eventType === Gio.FileMonitorEvent.RENAMED && touchesWatched;
+                if (renamedIn || (WATCH_EVENTS.has(eventType) && touchesWatched))
                     this._scheduleReload(DEBOUNCE_MS);
             });
         } catch (error) {
@@ -187,6 +190,46 @@ export default class ZeroTwoShellThemeExtension extends Extension {
         }
     }
 
+    _expandLocalImports(cssText, baseDir, seen = new Set(), depth = 0) {
+        if (depth >= MAX_IMPORT_DEPTH || !cssText)
+            return cssText;
+        return cssText.replace(IMPORT_LINE_RE, (fullMatch, g1, g2, g3, g4, g5) => {
+            const href = (g1 || g2 || g3 || g4 || g5 || '').trim();
+            if (!href)
+                return fullMatch;
+            if (/^(?:https?|resource|data):/i.test(href))
+                return fullMatch;
+            let resolvedPath = href;
+            if (/^file:\/\//i.test(resolvedPath)) {
+                try {
+                    resolvedPath = Gio.File.new_for_uri(resolvedPath).get_path() || '';
+                } catch (_error) {
+                    return fullMatch;
+                }
+            } else if (!GLib.path_is_absolute(resolvedPath)) {
+                resolvedPath = GLib.build_filenamev([baseDir, resolvedPath]);
+            }
+            if (!resolvedPath || seen.has(resolvedPath))
+                return '';
+            try {
+                const targetFile = Gio.File.new_for_path(resolvedPath);
+                if (!targetFile.query_exists(null))
+                    return fullMatch;
+                const [ok, rawBytes] = targetFile.load_contents(null);
+                if (!ok)
+                    return fullMatch;
+                const nextSeen = new Set(seen);
+                nextSeen.add(resolvedPath);
+                const importedText = new TextDecoder('utf-8').decode(rawBytes);
+                const nextDir = GLib.path_get_dirname(resolvedPath);
+                return this._expandLocalImports(importedText, nextDir, nextSeen, depth + 1);
+            } catch (error) {
+                console.warn(`02-shell-theme: failed to inline @import ${href}: ${error.message}`);
+                return fullMatch;
+            }
+        });
+    }
+
     _materializeVersionedCss() {
         if (!this._userCssFile || !this._userCssFile.query_exists(null))
             return null;
@@ -194,6 +237,11 @@ export default class ZeroTwoShellThemeExtension extends Extension {
             const [ok, bytes] = this._userCssFile.load_contents(null);
             if (!ok)
                 return null;
+            const userPath = this._userCssFile.get_path();
+            const baseDir = this._configDirFile?.get_path?.() || GLib.path_get_dirname(userPath);
+            const rawText = new TextDecoder('utf-8').decode(bytes);
+            const expandedText = this._expandLocalImports(rawText, baseDir, new Set([userPath]), 0);
+            const outBytes = new TextEncoder().encode(expandedText);
             const runtimeDir = GLib.get_user_runtime_dir?.() || GLib.get_tmp_dir();
             GLib.mkdir_with_parents(runtimeDir, 0o700);
             this._generation += 1;
@@ -203,7 +251,7 @@ export default class ZeroTwoShellThemeExtension extends Extension {
             ]);
             const tempFile = Gio.File.new_for_path(tempPath);
             tempFile.replace_contents(
-                bytes,
+                outBytes,
                 null,
                 false,
                 Gio.FileCreateFlags.PRIVATE | Gio.FileCreateFlags.REPLACE_DESTINATION,

@@ -22,7 +22,7 @@ pub use graph::{
     chunk_owner_path, commit_node_id, datapoint_file_path, file_node_id, name_node_id,
     session_node_id, symbol_node_id, GraphExportFormat, GraphNode,
 };
-pub use scanner::{RepoScanner, ScannedFile};
+pub use scanner::{FingerprintOutcome, RepoScanner, ScanOutcome, ScannedFile, UnreadablePath};
 pub use search::{FtsSearcher, SearchResult};
 
 /// Version string of the SQLite engine compiled into the runtime (`sqlite3_libversion`).

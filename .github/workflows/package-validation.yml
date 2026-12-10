@@ -41,6 +41,7 @@ jobs:
             bash -n "$script"
           done
           python3 -m py_compile scripts/build-package-repo.py scripts/migrate-installed-packages.py scripts/prepare-signed-iso-profile.py
+          python3 -m unittest discover -s scripts/tests -p test_package_archive_manifest.py -v
       - name: Build first-party packages and test the runtime
         run: bash scripts/build-02os-packages.sh 0.0.1 "$RUNNER_TEMP/first-party"
       - name: Verify vendor sources and build browsers
