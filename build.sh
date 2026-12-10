@@ -62,8 +62,12 @@ else
   echo "Building and staging 02 Agent Runtime (02, 02agent, 02-agentd)..."
   "${SCRIPT_DIR}/scripts/build-agent-runtime.sh"
   "${SCRIPT_DIR}/scripts/verify-staged-runtime.sh"
-  echo "Building the latest stable Chrome and Brave packages..."
-  "${SCRIPT_DIR}/scripts/build-browser-packages.sh"
+  if [[ "${OS02_REUSE_BROWSER_REPO:-0}" == 1 && -f "${BROWSER_REPO_DIR}/manifest.json" ]]; then
+    echo "Reusing verified Chrome and Brave repository in ${BROWSER_REPO_DIR}..."
+  else
+    echo "Building the latest stable Chrome and Brave packages..."
+    "${SCRIPT_DIR}/scripts/build-browser-packages.sh"
+  fi
   python3 "${SCRIPT_DIR}/scripts/stage-browser-repo.py" "${BROWSER_REPO_DIR}"
 fi
 BUILD_PROFILE_DIR="$(python3 "${SCRIPT_DIR}/scripts/prepare-build-profile.py" "${PROFILE_DIR}" "${WORK_DIR}")"
@@ -150,6 +154,14 @@ docker run --rm --privileged \
   archlinux:latest bash -c '
     set -euo pipefail
     trap "chown -R \"${HOST_UID}:${HOST_GID}\" /out \"${MKARCHISO_WORK_DIR}\" 2>/dev/null || true" EXIT
+    grep -q "^DisableDownloadTimeout" /etc/pacman.conf || sed -i "/^\[options\]/a DisableDownloadTimeout" /etc/pacman.conf
+    cat > /etc/pacman.d/mirrorlist <<'\''MIRRORS'\''
+Server = https://geo.mirror.pkgbuild.com/$repo/os/$arch
+Server = https://mirror.rackspace.com/archlinux/$repo/os/$arch
+Server = https://mirror.osbeck.com/archlinux/$repo/os/$arch
+Server = https://berlin.mirror.pkgbuild.com/$repo/os/$arch
+Server = https://fastly.mirror.pkgbuild.com/$repo/os/$arch
+MIRRORS
     pacman -Syu --noconfirm archiso
     if [[ "${SIGNED_GENERATION}" == 1 ]]; then
       read -r signing_fingerprint < /browser-repo/fingerprint
