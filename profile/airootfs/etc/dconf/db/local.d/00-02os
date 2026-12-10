@@ -52,6 +52,7 @@ toggle-tiled-right=@as []
 
 [org/gnome/shell]
 disable-user-extensions=false
+welcome-dialog-last-shown-version='99.0'
 favorite-apps=['02os-install.desktop','org.gnome.Nautilus.desktop','google-chrome.desktop','org.gnome.Console.desktop','org.gnome.Settings.desktop']
 enabled-extensions=['dash-to-dock@micxgx.gmail.com','pop-shell@system76.com','flourish@orsso.github.io','compiz-windows-effect@hermes83.github.com','02-index-phase@02os','02-agent-status@02os','02-shell-theme@02os','02-panel-layout@02os','02-snap-layout@02os']
 

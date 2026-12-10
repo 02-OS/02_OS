@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-only
-"""All 9 guided GTK4/Libadwaita screens for 02 Setup."""
+"""All 9 Porcelain & Luminous Cyan GTK4/Libadwaita screens for 02 Setup."""
 
 from __future__ import annotations
 
@@ -33,7 +33,6 @@ from backend.plan import (
     describe_actions,
     dual_boot_min_required_bytes,
     dual_boot_needs_extra_boot_partition,
-    plan_uses_nvidia_open,
     resolve_dual_boot_esp_strategy,
     resolve_gfx_driver,
     suggest_username,
@@ -55,18 +54,20 @@ from widgets import (
     BarSegment,
     ManualPartitionDialog,
     PartitionBarWidget,
+    PortalEmblemWidget,
     StrengthMeter,
+    VisualKeyboardWidget,
+    WorldTimezoneMapWidget,
     build_before_segments,
-    make_portal_logo,
 )
 
 
 def _scroll_clamp(child: Gtk.Widget, max_width: int = 760) -> Gtk.ScrolledWindow:
     clamp = Adw.Clamp(maximum_size=max_width, tightening_threshold=560)
-    clamp.set_margin_top(20)
+    clamp.set_margin_top(22)
     clamp.set_margin_bottom(28)
-    clamp.set_margin_start(20)
-    clamp.set_margin_end(20)
+    clamp.set_margin_start(26)
+    clamp.set_margin_end(26)
     clamp.set_child(child)
 
     scroller = Gtk.ScrolledWindow()
@@ -77,9 +78,13 @@ def _scroll_clamp(child: Gtk.Widget, max_width: int = 760) -> Gtk.ScrolledWindow
     return scroller
 
 
-def _page_heading(title: str, subtitle: str) -> Gtk.Box:
+def _page_heading(title: str, subtitle: str, kicker: str = "") -> Gtk.Box:
     box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
     box.set_margin_bottom(14)
+    if kicker:
+        k = Gtk.Label(label=kicker.upper(), xalign=0)
+        k.add_css_class("section-kicker")
+        box.append(k)
     t = Gtk.Label(label=title, xalign=0, wrap=True)
     t.add_css_class("page-title")
     s = Gtk.Label(label=subtitle, xalign=0, wrap=True)
@@ -104,7 +109,7 @@ def open_network_settings() -> None:
 
 
 # ─────────────────────────────────────────────────────────────────────────────
-# 1. Welcome Page
+# 1. Welcome Page (Full-Width Serene Porcelain Hero)
 # ─────────────────────────────────────────────────────────────────────────────
 class WelcomePage(Gtk.Box):
     def __init__(
@@ -113,25 +118,99 @@ class WelcomePage(Gtk.Box):
         on_try: Callable[[], None],
         on_install: Callable[[], None],
         on_locale_changed: Callable[[str], None],
+        on_toggle_theme: Callable[[], None] | None = None,
     ) -> None:
         super().__init__(orientation=Gtk.Orientation.VERTICAL)
         self._plan = plan
         self._on_locale_changed = on_locale_changed
         self._syncing = False
 
-        outer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=20)
+        outer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
         outer.set_halign(Gtk.Align.CENTER)
         outer.set_valign(Gtk.Align.CENTER)
         outer.set_vexpand(True)
-        outer.set_margin_top(16)
-        outer.set_margin_bottom(16)
+        outer.set_margin_top(2)
+        outer.set_margin_bottom(4)
 
-        # Top pills row: Firmware, Wi-Fi quick button, Dry-run/Repo
+        # Signature Cairo 02 Portal Emblem (borderless cyan logo on concentric rings)
+        self._emblem = PortalEmblemWidget(logo_size=74)
+        outer.append(self._emblem)
+
+        # Greeting hero
+        title_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        title_box.set_halign(Gtk.Align.CENTER)
+        h1 = Gtk.Label(label="Welcome to 02_OS")
+        h1.add_css_class("hero-title")
+        sub = Gtk.Label(
+            label="Try the full desktop in memory, or install 02_OS cleanly alongside or in place of your OS.",
+            wrap=True,
+            justify=Gtk.Justification.CENTER,
+        )
+        sub.set_max_width_chars(62)
+        sub.add_css_class("hero-subtitle")
+        title_box.append(h1)
+        title_box.append(sub)
+        outer.append(title_box)
+
+        # Two tactile side-by-side white hero cards (360px each)
+        cards = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=20)
+        cards.set_homogeneous(True)
+        cards.set_halign(Gtk.Align.CENTER)
+        cards.set_margin_top(6)
+        cards.set_size_request(740, -1)
+
+        try_card = self._build_choice_card(
+            icon="computer-symbolic",
+            title="Try 02_OS",
+            body="Explore the desktop from USB without touching your drives. The Install 02_OS launcher stays on your dock.",
+            micro="",
+            cta="Continue to Live Desktop",
+            primary=False,
+            on_click=on_try,
+        )
+        install_card = self._build_choice_card(
+            icon="drive-harddisk-symbolic",
+            title="Install 02_OS",
+            body="Guided setup with automatic OS detection, non-destructive partition shrinking, and clean bootloader setup.",
+            micro="✓ Safe Dual-Boot  ·  ✓ Optional LUKS2 Encryption  ·  ✓ Ready in minutes",
+            cta="Start Guided Setup →",
+            primary=True,
+            on_click=on_install,
+        )
+        cards.append(try_card)
+        cards.append(install_card)
+        outer.append(cards)
+
+        welcome_sc = _scroll_clamp(outer, max_width=860)
+        welcome_clamp = welcome_sc.get_child()
+        if welcome_clamp is not None:
+            welcome_clamp.set_margin_top(8)
+            welcome_clamp.set_margin_bottom(10)
+        self.append(welcome_sc)
+
+        # Clean grounded bottom bar: Language dropdown left, hardware pills right
+        bottom = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
+        bottom.add_css_class("welcome-bottom-bar")
+
+        lang_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        lang_row.set_valign(Gtk.Align.CENTER)
+        lang_ico = Gtk.Image.new_from_icon_name("preferences-desktop-locale-symbolic")
+        self._lang_codes = [loc[0] for loc in LOCALES]
+        self._lang_dd = Gtk.DropDown.new_from_strings([loc[1] for loc in LOCALES])
+        self._lang_dd.connect("notify::selected", self._on_dd_selected)
+        lang_row.append(lang_ico)
+        lang_row.append(self._lang_dd)
+        bottom.append(lang_row)
+
+        spacer = Gtk.Box()
+        spacer.set_hexpand(True)
+        bottom.append(spacer)
+
         pills = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-        pills.set_halign(Gtk.Align.CENTER)
+        pills.set_valign(Gtk.Align.CENTER)
 
         self._fw_pill = Gtk.Label(label="UEFI")
-        self._fw_pill.add_css_class("status-pill")
+        self._fw_pill.add_css_class("status-pill-muted")
         pills.append(self._fw_pill)
 
         self._net_btn = Gtk.Button()
@@ -141,94 +220,42 @@ class WelcomePage(Gtk.Box):
         self._net_btn.connect("clicked", lambda _b: open_network_settings())
         net_inner = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=5)
         net_inner.append(Gtk.Image.new_from_icon_name("network-wireless-symbolic"))
-        self._net_label = Gtk.Label(label="Checking network...")
+        self._net_label = Gtk.Label(label="Checking Wi-Fi...")
         net_inner.append(self._net_label)
         self._net_btn.set_child(net_inner)
         pills.append(self._net_btn)
+
+        self._pwr_pill = Gtk.Label(label="AC Power")
+        self._pwr_pill.add_css_class("status-pill-muted")
+        pills.append(self._pwr_pill)
 
         self._repo_pill = Gtk.Label(label="Signed Offline Repo")
         self._repo_pill.add_css_class("status-pill-ok")
         self._repo_pill.set_visible(False)
         pills.append(self._repo_pill)
 
-        self._sim_pill = Gtk.Label(label="Dry-Run Simulation")
+        self._sim_pill = Gtk.Label(label="Dry-Run")
         self._sim_pill.add_css_class("status-pill-warn")
         self._sim_pill.set_visible(False)
         pills.append(self._sim_pill)
 
-        outer.append(pills)
+        self._theme_btn = Gtk.Button(icon_name="weather-clear-night-symbolic")
+        self._theme_btn.add_css_class("flat")
+        self._theme_btn.add_css_class("theme-toggle-btn")
+        self._theme_btn.set_tooltip_text("Toggle Porcelain Light / Obsidian Dark")
+        if on_toggle_theme is not None:
+            self._theme_btn.connect("clicked", lambda _b: on_toggle_theme())
+        pills.append(self._theme_btn)
 
-        # Portal emblem inside subtle halo
-        halo = Gtk.Box()
-        halo.set_halign(Gtk.Align.CENTER)
-        halo.add_css_class("portal-halo")
-        halo.append(make_portal_logo(92, 84))
-        outer.append(halo)
-
-        # Greeting copy
-        title_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
-        title_box.set_halign(Gtk.Align.CENTER)
-        h1 = Gtk.Label(label="Welcome to 02_OS")
-        h1.add_css_class("hero-title")
-        sub = Gtk.Label(
-            label="Explore the live desktop without changing anything, or install 02_OS to this computer.",
-            wrap=True,
-            justify=Gtk.Justification.CENTER,
-        )
-        sub.set_max_width_chars(56)
-        sub.add_css_class("hero-subtitle")
-        title_box.append(h1)
-        title_box.append(sub)
-        outer.append(title_box)
-
-        # Side-by-side Try / Install cards
-        cards = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=16)
-        cards.set_homogeneous(True)
-        cards.set_margin_top(6)
-        cards.set_size_request(620, -1)
-
-        try_card = self._build_choice_card(
-            icon="computer-symbolic",
-            title="Try 02_OS",
-            body="Dismiss this window and test the desktop from live media. The Install 02_OS shortcut remains on your dock.",
-            cta="Continue to Live Desktop",
-            primary=False,
-            on_click=on_try,
-        )
-        install_card = self._build_choice_card(
-            icon="drive-harddisk-symbolic",
-            title="Install 02_OS",
-            body="Guided setup supporting full disk install, dual-boot alongside an existing OS, custom partitions, and LUKS2 encryption.",
-            cta="Start Guided Setup",
-            primary=True,
-            on_click=on_install,
-        )
-        cards.append(try_card)
-        cards.append(install_card)
-        outer.append(cards)
-
-        # Quick language selector pill
-        lang_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
-        lang_row.set_halign(Gtk.Align.CENTER)
-        lang_row.set_margin_top(8)
-        lang_icon = Gtk.Image.new_from_icon_name("preferences-desktop-locale-symbolic")
-        lang_lbl = Gtk.Label(label="Language")
-        lang_lbl.add_css_class("dim-meta")
-        self._lang_codes = [loc[0] for loc in LOCALES]
-        self._lang_dd = Gtk.DropDown.new_from_strings([loc[1] for loc in LOCALES])
-        self._lang_dd.connect("notify::selected", self._on_dd_selected)
-        lang_row.append(lang_icon)
-        lang_row.append(lang_lbl)
-        lang_row.append(self._lang_dd)
-        outer.append(lang_row)
-
-        self.append(_scroll_clamp(outer, max_width=760))
+        bottom.append(pills)
+        self.append(bottom)
 
     @staticmethod
     def _build_choice_card(
         icon: str,
         title: str,
         body: str,
+        micro: str,
         cta: str,
         primary: bool,
         on_click: Callable[[], None],
@@ -240,12 +267,21 @@ class WelcomePage(Gtk.Box):
             btn.add_css_class("choice-card-primary")
         btn.connect("clicked", lambda _b: on_click())
 
-        col = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        col = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
         col.set_valign(Gtk.Align.FILL)
+
+        ico_wrap = Gtk.Box()
+        ico_wrap.set_halign(Gtk.Align.START)
+        ico_wrap.set_valign(Gtk.Align.CENTER)
+        ico_wrap.add_css_class("choice-icon-circle-primary" if primary else "choice-icon-circle")
         ico = Gtk.Image.new_from_icon_name(icon)
-        ico.set_pixel_size(30)
-        ico.set_halign(Gtk.Align.START)
-        col.append(ico)
+        ico.set_pixel_size(22)
+        ico.set_halign(Gtk.Align.CENTER)
+        ico.set_valign(Gtk.Align.CENTER)
+        ico.set_hexpand(True)
+        ico.set_vexpand(True)
+        ico_wrap.append(ico)
+        col.append(ico_wrap)
 
         t = Gtk.Label(label=title, xalign=0)
         t.add_css_class("choice-card-title")
@@ -256,15 +292,24 @@ class WelcomePage(Gtk.Box):
         b.set_vexpand(True)
         col.append(b)
 
-        cta_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        if micro:
+            m = Gtk.Label(label=micro, xalign=0, wrap=True)
+            m.add_css_class("choice-micro-checks")
+            col.append(m)
+
+        cta_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL)
         cta_row.set_margin_top(6)
-        cta_lbl = Gtk.Label(label=cta, xalign=0)
-        cta_lbl.add_css_class("status-pill" if primary else "status-pill-muted")
+        cta_lbl = Gtk.Label(label=cta, xalign=0.5)
+        cta_lbl.set_hexpand(True)
+        cta_lbl.add_css_class("accent-button" if primary else "ghost-cta")
         cta_row.append(cta_lbl)
         col.append(cta_row)
 
         btn.set_child(col)
         return btn
+
+    def set_dark_mode(self, dark: bool) -> None:
+        self._theme_btn.set_icon_name("weather-clear-symbolic" if dark else "weather-clear-night-symbolic")
 
     def _on_dd_selected(self, dd: Gtk.DropDown, _pspec) -> None:
         if self._syncing:
@@ -276,13 +321,24 @@ class WelcomePage(Gtk.Box):
     def sync_probe(self, probe: HostProbe) -> None:
         self._fw_pill.set_label(probe.firmware.upper())
         if probe.is_online:
-            self._net_label.set_label("Network connected")
+            self._net_label.set_label("Wi-Fi Connected")
             self._net_btn.remove_css_class("status-pill-muted")
+            self._net_btn.remove_css_class("status-pill-warn")
             self._net_btn.add_css_class("status-pill-ok")
         else:
-            self._net_label.set_label("Offline — Open Wi-Fi")
+            self._net_label.set_label("Connect Wi-Fi")
             self._net_btn.remove_css_class("status-pill-ok")
-            self._net_btn.add_css_class("status-pill-muted")
+            self._net_btn.add_css_class("status-pill-warn")
+
+        if probe.on_ac is False and probe.battery_percent is not None:
+            self._pwr_pill.set_label(f"Battery {probe.battery_percent}%")
+            self._pwr_pill.remove_css_class("status-pill-muted")
+            self._pwr_pill.add_css_class("status-pill-warn" if probe.battery_percent < 30 else "status-pill-muted")
+        else:
+            self._pwr_pill.set_label("AC Power")
+            self._pwr_pill.remove_css_class("status-pill-warn")
+            self._pwr_pill.add_css_class("status-pill-muted")
+
         self._repo_pill.set_visible(probe.has_signed_repo)
         self._sim_pill.set_visible(probe.is_simulated)
 
@@ -296,7 +352,7 @@ class WelcomePage(Gtk.Box):
 
 
 # ─────────────────────────────────────────────────────────────────────────────
-# 2. Language Page
+# 2. Language & Region Page
 # ─────────────────────────────────────────────────────────────────────────────
 class LanguagePage(Gtk.Box):
     def __init__(self, plan: InstallPlan, on_change: Callable[[], None]) -> None:
@@ -305,15 +361,17 @@ class LanguagePage(Gtk.Box):
         self._on_change = on_change
         self._rows: list[tuple[str, str, Adw.ActionRow, Gtk.Image]] = []
 
-        col = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+        col = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14)
         col.append(
             _page_heading(
                 "Language & Region",
-                "Choose the system language and default UTF-8 locale for your installed system.",
+                "Choose your system language and UTF-8 locale.",
+                kicker="Step 1 of 6",
             )
         )
 
-        self._search = Gtk.SearchEntry(placeholder_text="Search languages or locale codes...")
+        self._search = Gtk.SearchEntry(placeholder_text="Search languages or locale codes (e.g. English, हिन्दी, de_DE)...")
+        self._search.add_css_class("search-pill")
         self._search.connect("search-changed", self._apply_filter)
         col.append(self._search)
 
@@ -324,9 +382,14 @@ class LanguagePage(Gtk.Box):
         self._listbox.connect("row-selected", self._on_row_selected)
 
         for code, native_lbl, eng_lbl in LOCALES:
-            row = make_action_row(Adw, native_lbl, f"{eng_lbl} · {code}")
+            row = make_action_row(Adw, native_lbl, eng_lbl)
             row.set_activatable(True)
+            tag = Gtk.Label(label=code)
+            tag.add_css_class("mono-tag")
+            tag.set_valign(Gtk.Align.CENTER)
+            row.add_suffix(tag)
             check = Gtk.Image.new_from_icon_name("object-select-symbolic")
+            check.add_css_class("cyan-check")
             check.set_visible(code == plan.locale)
             row.add_suffix(check)
             self._listbox.append(row)
@@ -335,12 +398,12 @@ class LanguagePage(Gtk.Box):
 
         list_scroll = Gtk.ScrolledWindow()
         list_scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
-        list_scroll.set_min_content_height(340)
+        list_scroll.set_min_content_height(360)
         list_scroll.set_vexpand(True)
         list_scroll.set_child(self._listbox)
         col.append(list_scroll)
 
-        self.append(_scroll_clamp(col, max_width=660))
+        self.append(_scroll_clamp(col, max_width=700))
         self.sync_from_plan()
 
     def _apply_filter(self, entry: Gtk.SearchEntry) -> None:
@@ -373,66 +436,99 @@ class LanguagePage(Gtk.Box):
 
 
 # ─────────────────────────────────────────────────────────────────────────────
-# 3. Keyboard Page
+# 3. Keyboard Layout Page (With Live Interactive Visual Keyboard!)
 # ─────────────────────────────────────────────────────────────────────────────
 class KeyboardPage(Gtk.Box):
     def __init__(self, plan: InstallPlan, on_change: Callable[[], None]) -> None:
         super().__init__(orientation=Gtk.Orientation.VERTICAL)
         self._plan = plan
         self._on_change = on_change
-        self._rows: list[tuple[str, str, Adw.ActionRow, Gtk.Image]] = []
+        self._layout_codes = [item[0] for item in KEYBOARD_LAYOUTS]
         self._variant_codes: list[str] = [""]
         self._syncing = False
+        self._last_test_text = ""
 
-        col = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+        col = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14)
         col.append(
             _page_heading(
                 "Keyboard Layout",
-                "Pick the layout and variant that match your physical keyboard.",
+                "Select your keyboard layout and verify symbols live on the interactive preview.",
+                kicker="Step 2 of 6",
             )
         )
 
-        self._search = Gtk.SearchEntry(placeholder_text="Search keyboard layouts...")
-        self._search.connect("search-changed", self._apply_filter)
-        col.append(self._search)
+        # Side-by-side Layout & Variant cards
+        pick_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
+        pick_row.set_homogeneous(True)
 
-        self._listbox = Gtk.ListBox()
-        self._listbox.set_selection_mode(Gtk.SelectionMode.SINGLE)
-        self._listbox.add_css_class("boxed-list")
-        self._listbox.connect("row-selected", self._on_layout_selected)
+        lay_card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        lay_card.add_css_class("setup-surface")
+        lay_lbl = Gtk.Label(label="Keyboard Layout", xalign=0)
+        lay_lbl.add_css_class("mode-card-title")
+        lay_sub = Gtk.Label(label="Matches your physical key labels", xalign=0)
+        lay_sub.add_css_class("dim-meta")
+        self._layout_dd = Gtk.DropDown.new_from_strings([f"{lbl} ({code})" for code, lbl, _v in KEYBOARD_LAYOUTS])
+        self._layout_dd.set_enable_search(True)
+        self._layout_dd.connect("notify::selected", self._on_layout_dd_changed)
+        lay_card.append(lay_lbl)
+        lay_card.append(lay_sub)
+        lay_card.append(self._layout_dd)
 
-        for code, label, _variants in KEYBOARD_LAYOUTS:
-            row = make_action_row(Adw, label, f"Layout code: {code}")
-            row.set_activatable(True)
-            check = Gtk.Image.new_from_icon_name("object-select-symbolic")
-            check.set_visible(code == plan.keyboard_layout)
-            row.add_suffix(check)
-            self._listbox.append(row)
-            self._rows.append((code, f"{code} {label}".lower(), row, check))
+        var_card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        var_card.add_css_class("setup-surface")
+        var_lbl = Gtk.Label(label="Variant", xalign=0)
+        var_lbl.add_css_class("mode-card-title")
+        var_sub = Gtk.Label(label="Regional or ergonomic keymap variant", xalign=0)
+        var_sub.add_css_class("dim-meta")
+        self._variant_dd = Gtk.DropDown.new_from_strings(["Default"])
+        self._variant_dd.connect("notify::selected", self._on_variant_dd_changed)
+        var_card.append(var_lbl)
+        var_card.append(var_sub)
+        var_card.append(self._variant_dd)
 
-        list_scroll = Gtk.ScrolledWindow()
-        list_scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
-        list_scroll.set_min_content_height(250)
-        list_scroll.set_vexpand(True)
-        list_scroll.set_child(self._listbox)
-        col.append(list_scroll)
+        pick_row.append(lay_card)
+        pick_row.append(var_card)
+        col.append(pick_row)
 
-        opts = make_group(Adw, title="Variant & Test")
-        self._variant_row = make_combo_row(Adw, "Variant", "Optional regional or ergonomic variant")
-        self._variant_row.connect("notify::selected", self._on_variant_changed)
-        opts.add(self._variant_row)
+        # Custom Cairo Visual Keyboard Preview
+        kb_surface = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        kb_surface.add_css_class("setup-surface")
+        kb_head = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        kb_t = Gtk.Label(label="Live Keymap Preview", xalign=0)
+        kb_t.add_css_class("mode-card-title")
+        kb_t.set_hexpand(True)
+        self._kb_badge = Gtk.Label(label="US · QWERTY")
+        self._kb_badge.add_css_class("status-pill")
+        kb_head.append(kb_t)
+        kb_head.append(self._kb_badge)
+        kb_surface.append(kb_head)
 
-        test_entry = Adw.EntryRow(title=esc("Type here to test your keyboard..."))
-        opts.add(test_entry)
-        col.append(opts)
+        self._visual_kb = VisualKeyboardWidget()
+        kb_surface.append(self._visual_kb)
+        col.append(kb_surface)
 
-        self.append(_scroll_clamp(col, max_width=660))
+        # Test input box
+        test_grp = make_group(
+            Adw,
+            title="Test Your Keyboard",
+            description="Type below to verify @, #, /, and password symbols — especially important if using LUKS2 encryption.",
+        )
+        self._test_entry = Adw.EntryRow(title=esc("Type here to highlight keycaps live..."))
+        self._test_entry.connect("changed", self._on_test_changed)
+        test_grp.add(self._test_entry)
+        col.append(test_grp)
+
+        self.append(_scroll_clamp(col, max_width=740))
         self.sync_from_plan()
 
-    def _apply_filter(self, entry: Gtk.SearchEntry) -> None:
-        q = entry.get_text().strip().lower()
-        for _code, haystack, row, _check in self._rows:
-            row.set_visible(not q or q in haystack)
+    def set_dark_mode(self, dark: bool) -> None:
+        self._visual_kb.set_dark_mode(dark)
+
+    def _on_test_changed(self, row: Adw.EntryRow) -> None:
+        cur = row.get_text()
+        if len(cur) > len(self._last_test_text) and cur:
+            self._visual_kb.highlight_char(cur[-1])
+        self._last_test_text = cur
 
     def _populate_variants(self, layout_code: str, keep_variant: str = "") -> None:
         self._syncing = True
@@ -443,48 +539,51 @@ class KeyboardPage(Gtk.Box):
                     variants = vlist
                     break
             self._variant_codes = [v[0] for v in variants]
-            self._variant_row.set_model(Gtk.StringList.new([v[1] for v in variants]))
+            self._variant_dd.set_model(Gtk.StringList.new([v[1] for v in variants]))
             idx = self._variant_codes.index(keep_variant) if keep_variant in self._variant_codes else 0
-            self._variant_row.set_selected(idx)
+            self._variant_dd.set_selected(idx)
             self._plan.keyboard_variant = self._variant_codes[idx]
         finally:
             self._syncing = False
+        self._update_preview()
 
-    def _on_layout_selected(self, _lb, row) -> None:
-        if row is None or self._syncing:
-            return
-        for code, _h, r, _chk in self._rows:
-            if r is row:
-                self._plan.keyboard_layout = code
-                for c, _hh, _rr, chk in self._rows:
-                    chk.set_visible(c == code)
-                self._populate_variants(code, keep_variant="")
-                self._on_change()
-                break
+    def _update_preview(self) -> None:
+        self._visual_kb.set_layout(self._plan.keyboard_layout, self._plan.keyboard_variant)
+        tag = self._plan.keyboard_layout.upper()
+        if self._plan.keyboard_variant:
+            tag += f" · {self._plan.keyboard_variant}"
+        self._kb_badge.set_label(tag)
 
-    def _on_variant_changed(self, row: Adw.ComboRow, _pspec) -> None:
+    def _on_layout_dd_changed(self, dd: Gtk.DropDown, _pspec) -> None:
         if self._syncing:
             return
-        idx = row.get_selected()
+        idx = dd.get_selected()
+        if 0 <= idx < len(self._layout_codes):
+            self._plan.keyboard_layout = self._layout_codes[idx]
+            self._populate_variants(self._plan.keyboard_layout, keep_variant="")
+            self._on_change()
+
+    def _on_variant_dd_changed(self, dd: Gtk.DropDown, _pspec) -> None:
+        if self._syncing:
+            return
+        idx = dd.get_selected()
         if 0 <= idx < len(self._variant_codes):
             self._plan.keyboard_variant = self._variant_codes[idx]
+            self._update_preview()
             self._on_change()
 
     def sync_from_plan(self) -> None:
         self._syncing = True
         try:
-            for code, _h, row, chk in self._rows:
-                sel = code == self._plan.keyboard_layout
-                chk.set_visible(sel)
-                if sel:
-                    self._listbox.select_row(row)
+            if self._plan.keyboard_layout in self._layout_codes:
+                self._layout_dd.set_selected(self._layout_codes.index(self._plan.keyboard_layout))
         finally:
             self._syncing = False
         self._populate_variants(self._plan.keyboard_layout, keep_variant=self._plan.keyboard_variant)
 
 
 # ─────────────────────────────────────────────────────────────────────────────
-# 4. Timezone & Network Page
+# 4. Timezone & Network Page (With Interactive Vector World Map!)
 # ─────────────────────────────────────────────────────────────────────────────
 class TimezoneNetworkPage(Gtk.Box):
     def __init__(
@@ -497,60 +596,60 @@ class TimezoneNetworkPage(Gtk.Box):
         self._plan = plan
         self._on_change = on_change
         self._zones = load_timezones()
-        self._rows: list[tuple[str, Adw.ActionRow, Gtk.Image]] = []
+        self._syncing = False
 
         col = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14)
         col.append(
             _page_heading(
                 "Timezone & Network",
-                "Confirm your local clock and network connectivity. NTP time sync is enabled automatically.",
+                "Click your region on the map or pick a city below. Automatic NTP clock sync is enabled.",
+                kicker="Step 3 of 6",
             )
         )
 
-        # Live preview clock card
-        clock_card = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=16)
+        # Interactive Cairo Vector World Map
+        self._map = WorldTimezoneMapWidget(on_select_timezone=self._on_map_picked)
+        self._map.set_timezone(plan.timezone)
+        col.append(self._map)
+
+        # Side-by-side City Picker + Live Local Clock Card
+        mid_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
+        mid_row.set_homogeneous(True)
+
+        tz_card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        tz_card.add_css_class("setup-surface")
+        tz_k = Gtk.Label(label="REGION & CITY", xalign=0)
+        tz_k.add_css_class("section-kicker")
+        self._tz_dd = Gtk.DropDown.new_from_strings([z.replace("_", " ") for z in self._zones])
+        self._tz_dd.set_enable_search(True)
+        self._tz_dd.connect("notify::selected", self._on_tz_dd_changed)
+        tz_tip = Gtk.Label(label="Tip: Click anywhere on the world map to jump to the nearest city.", xalign=0, wrap=True)
+        tz_tip.add_css_class("dim-meta")
+        tz_card.append(tz_k)
+        tz_card.append(self._tz_dd)
+        tz_card.append(tz_tip)
+
+        clock_card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
         clock_card.add_css_class("setup-surface")
-        clock_left = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
-        clock_left.set_hexpand(True)
-        self._tz_title = Gtk.Label(label=plan.timezone, xalign=0)
-        self._tz_title.add_css_class("choice-card-title")
-        self._tz_date = Gtk.Label(label="", xalign=0)
-        self._tz_date.add_css_class("dim-meta")
-        clock_left.append(self._tz_title)
-        clock_left.append(self._tz_date)
-        self._clock_lbl = Gtk.Label(label="--:--:--", xalign=1)
+        clock_card.set_valign(Gtk.Align.FILL)
+        clk_k = Gtk.Label(label="LIVE LOCAL CLOCK", xalign=0)
+        clk_k.add_css_class("section-kicker")
+        self._clock_lbl = Gtk.Label(label="--:--", xalign=0)
         self._clock_lbl.add_css_class("clock-preview")
-        clock_card.append(clock_left)
+        self._tz_title = Gtk.Label(label=plan.timezone, xalign=0)
+        self._tz_title.add_css_class("mode-card-title")
+        self._tz_date = Gtk.Label(label="", xalign=0, wrap=True)
+        self._tz_date.add_css_class("dim-meta")
+        clock_card.append(clk_k)
         clock_card.append(self._clock_lbl)
-        col.append(clock_card)
+        clock_card.append(self._tz_title)
+        clock_card.append(self._tz_date)
 
-        self._search = Gtk.SearchEntry(placeholder_text="Search region or city (e.g. America/New_York, Asia/Kolkata)...")
-        self._search.connect("search-changed", self._apply_filter)
-        col.append(self._search)
+        mid_row.append(tz_card)
+        mid_row.append(clock_card)
+        col.append(mid_row)
 
-        self._listbox = Gtk.ListBox()
-        self._listbox.set_selection_mode(Gtk.SelectionMode.SINGLE)
-        self._listbox.add_css_class("boxed-list")
-        self._listbox.connect("row-selected", self._on_zone_selected)
-
-        for tz in self._zones:
-            friendly = tz.replace("_", " ").replace("/", " / ")
-            row = make_action_row(Adw, friendly, tz)
-            row.set_activatable(True)
-            check = Gtk.Image.new_from_icon_name("object-select-symbolic")
-            check.set_visible(tz == plan.timezone)
-            row.add_suffix(check)
-            self._listbox.append(row)
-            self._rows.append((tz, row, check))
-
-        list_scroll = Gtk.ScrolledWindow()
-        list_scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
-        list_scroll.set_min_content_height(210)
-        list_scroll.set_vexpand(True)
-        list_scroll.set_child(self._listbox)
-        col.append(list_scroll)
-
-        # Network status group
+        # Network & Package Source group
         net_grp = make_group(
             Adw,
             title="Network & Package Source",
@@ -569,7 +668,7 @@ class TimezoneNetworkPage(Gtk.Box):
         refresh_btn.connect("clicked", lambda _b: on_refresh_network())
         self._net_row.add_suffix(refresh_btn)
 
-        open_net_btn = Gtk.Button(label="Open Network Settings")
+        open_net_btn = Gtk.Button(label="Wi-Fi Settings")
         open_net_btn.set_valign(Gtk.Align.CENTER)
         open_net_btn.connect("clicked", lambda _b: open_network_settings())
         self._net_row.add_suffix(open_net_btn)
@@ -587,9 +686,13 @@ class TimezoneNetworkPage(Gtk.Box):
         net_grp.add(self._repo_row)
         col.append(net_grp)
 
-        self.append(_scroll_clamp(col, max_width=700))
+        self.append(_scroll_clamp(col, max_width=740))
+        self._sync_dropdown_from_plan()
         self.update_clock()
         self._timer_id = GLib.timeout_add_seconds(1, self._tick_clock)
+
+    def set_dark_mode(self, dark: bool) -> None:
+        self._map.set_dark_mode(dark)
 
     def stop_timer(self) -> None:
         if self._timer_id:
@@ -600,6 +703,38 @@ class TimezoneNetworkPage(Gtk.Box):
         self.update_clock()
         return True
 
+    def _sync_dropdown_from_plan(self) -> None:
+        self._syncing = True
+        try:
+            if self._plan.timezone in self._zones:
+                self._tz_dd.set_selected(self._zones.index(self._plan.timezone))
+        finally:
+            self._syncing = False
+
+    def _on_map_picked(self, tz: str) -> None:
+        if tz not in self._zones:
+            self._zones.append(tz)
+            self._zones.sort()
+            self._syncing = True
+            try:
+                self._tz_dd.set_model(Gtk.StringList.new([z.replace("_", " ") for z in self._zones]))
+            finally:
+                self._syncing = False
+        self._plan.timezone = tz
+        self._sync_dropdown_from_plan()
+        self.update_clock()
+        self._on_change()
+
+    def _on_tz_dd_changed(self, dd: Gtk.DropDown, _pspec) -> None:
+        if self._syncing:
+            return
+        idx = dd.get_selected()
+        if 0 <= idx < len(self._zones):
+            self._plan.timezone = self._zones[idx]
+            self._map.set_timezone(self._plan.timezone)
+            self.update_clock()
+            self._on_change()
+
     def update_clock(self) -> None:
         tz_name = self._plan.timezone or "UTC"
         try:
@@ -608,26 +743,11 @@ class TimezoneNetworkPage(Gtk.Box):
         except Exception:
             now = datetime.now()
             tz_abbr = "UTC"
+        offset = now.strftime("%z")
+        offset_fmt = f"{offset[:3]}:{offset[3:]}" if len(offset) == 5 else offset
         self._tz_title.set_label(tz_name.replace("_", " "))
-        self._tz_date.set_label(now.strftime(f"%A, %B %d, %Y · {tz_abbr} (UTC%z)"))
-        self._clock_lbl.set_label(now.strftime("%H:%M:%S"))
-
-    def _apply_filter(self, entry: Gtk.SearchEntry) -> None:
-        q = entry.get_text().strip().lower().replace(" ", "_")
-        for tz, row, _chk in self._rows:
-            row.set_visible(not q or q in tz.lower())
-
-    def _on_zone_selected(self, _lb, row) -> None:
-        if row is None:
-            return
-        for tz, r, _chk in self._rows:
-            if r is row:
-                self._plan.timezone = tz
-                for t, _rr, chk in self._rows:
-                    chk.set_visible(t == tz)
-                self.update_clock()
-                self._on_change()
-                break
+        self._tz_date.set_label(now.strftime(f"%a, %b %d · {tz_abbr} UTC{offset_fmt}"))
+        self._clock_lbl.set_label(now.strftime("%I:%M %p"))
 
     def sync_probe(self, probe: HostProbe) -> None:
         if probe.is_online:
@@ -660,7 +780,7 @@ class TimezoneNetworkPage(Gtk.Box):
 
 
 # ─────────────────────────────────────────────────────────────────────────────
-# 5. Disk & Encryption Page
+# 5. Storage & Security Page (Disk Cards + Visual Bars + Dual-Boot + LUKS2)
 # ─────────────────────────────────────────────────────────────────────────────
 class DiskPage(Gtk.Box):
     def __init__(
@@ -679,16 +799,18 @@ class DiskPage(Gtk.Box):
         self._dual_candidates: list[PartitionInfo] = []
         self._replace_candidates: list[PartitionInfo] = []
         self._verified_shrink_key: tuple[str, int] | None = None
+        self._disk_cards: dict[str, Gtk.Button] = {}
 
         col = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14)
         col.append(
             _page_heading(
-                "Disk & Encryption",
-                "Choose where to install 02_OS. The booted live USB medium is excluded automatically for safety.",
+                "Storage & Security",
+                "Select your drive, choose how to install 02_OS, and optionally protect your data with LUKS2.",
+                kicker="Step 4 of 6",
             )
         )
 
-        # Offline quick-connect banner on Disk page
+        # Offline quick-connect banner
         self._offline_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
         self._offline_box.add_css_class("caution-box")
         self._offline_box.set_visible(False)
@@ -705,20 +827,28 @@ class DiskPage(Gtk.Box):
         self._offline_box.append(wifi_btn)
         col.append(self._offline_box)
 
-        # Target disk selector
-        disk_grp = make_group(Adw, title="Target Storage Device")
-        self._disk_row = make_combo_row(Adw, "Install to disk", "Live USB devices are hidden")
-        self._disk_row.connect("notify::selected", self._on_disk_changed)
-        rescan_btn = Gtk.Button(icon_name="view-refresh-symbolic")
-        rescan_btn.set_valign(Gtk.Align.CENTER)
+        # Horizontal Target Disk Selector Strip
+        disk_head = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        disk_hdr_lbl = Gtk.Label(label="TARGET DRIVE", xalign=0)
+        disk_hdr_lbl.add_css_class("section-kicker")
+        disk_hdr_lbl.set_hexpand(True)
+        rescan_btn = Gtk.Button()
         rescan_btn.add_css_class("flat")
         rescan_btn.set_tooltip_text("Re-scan block devices")
         rescan_btn.connect("clicked", lambda _b: on_refresh_disks())
-        self._disk_row.add_suffix(rescan_btn)
-        disk_grp.add(self._disk_row)
-        col.append(disk_grp)
+        rbox = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=5)
+        rbox.append(Gtk.Image.new_from_icon_name("view-refresh-symbolic"))
+        rbox.append(Gtk.Label(label="Rescan"))
+        rescan_btn.set_child(rbox)
+        disk_head.append(disk_hdr_lbl)
+        disk_head.append(rescan_btn)
+        col.append(disk_head)
 
-        # Explicit Intel VMD / RST guidance card when zero eligible disks are detected
+        self._disk_strip = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+        self._disk_strip.set_homogeneous(True)
+        col.append(self._disk_strip)
+
+        # Intel VMD / RST guidance card when zero eligible disks are detected
         self._no_disk_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
         self._no_disk_box.add_css_class("danger-box")
         self._no_disk_box.set_visible(False)
@@ -745,7 +875,7 @@ class DiskPage(Gtk.Box):
         self._no_disk_box.append(self._no_disk_detail)
         col.append(self._no_disk_box)
 
-        # BitLocker / Device Encryption advisory banner
+        # Contextual BitLocker advisory banner
         self._bitlocker_banner = Gtk.Label(
             label=(
                 "BitLocker / Device Encryption detected on this system. Back up your 48-digit recovery key "
@@ -760,25 +890,7 @@ class DiskPage(Gtk.Box):
         self._bitlocker_banner.set_visible(False)
         col.append(self._bitlocker_banner)
 
-        # 4 Mode Cards (2x2 grid)
-        mode_grid = Gtk.Grid(column_spacing=10, row_spacing=10)
-        mode_grid.set_column_homogeneous(True)
-        self._mode_buttons: dict[str, Gtk.Button] = {}
-        self._mode_subtitles: dict[str, Gtk.Label] = {}
-        modes = (
-            ("erase", 0, 0, "edit-delete-symbolic", "Erase disk", "Wipe the selected disk and install 02_OS cleanly."),
-            ("dual_boot", 1, 0, "view-dual-symbolic", "Install alongside existing OS", "Keep your existing OS and share the EFI partition."),
-            ("replace", 0, 1, "object-flip-horizontal-symbolic", "Replace partition", "Format one existing partition for 02_OS."),
-            ("manual", 1, 1, "emblem-system-symbolic", "Manual partitioning", "Create, format, keep, or delete partitions yourself."),
-        )
-        for key, gx, gy, icon, title, subtitle in modes:
-            btn, sub_lbl = self._make_mode_card(key, icon, title, subtitle)
-            self._mode_buttons[key] = btn
-            self._mode_subtitles[key] = sub_lbl
-            mode_grid.attach(btn, gx, gy, 1, 1)
-        col.append(mode_grid)
-
-        # Before / After visual partition bar surface
+        # Before / After Visual Partition Bars
         bar_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
         bar_box.add_css_class("setup-surface")
         self._before_bar = PartitionBarWidget("CURRENT LAYOUT (BEFORE)")
@@ -787,15 +899,41 @@ class DiskPage(Gtk.Box):
         bar_box.append(self._after_bar)
         col.append(bar_box)
 
-        # Dual-boot panel
+        # 4 Mode Cards (2x2 tactile grid with Recommended badge on dual_boot when OS detected)
+        mode_grid = Gtk.Grid(column_spacing=10, row_spacing=10)
+        mode_grid.set_column_homogeneous(True)
+        self._mode_buttons: dict[str, Gtk.Button] = {}
+        self._mode_subtitles: dict[str, Gtk.Label] = {}
+        self._dual_rec_badge: Gtk.Label | None = None
+        modes = (
+            ("dual_boot", 0, 0, "view-dual-symbolic", "Install Alongside", "Keep your existing OS and share the boot loader."),
+            ("erase", 1, 0, "edit-delete-symbolic", "Erase Disk", "Wipe the selected drive and install 02_OS cleanly."),
+            ("replace", 0, 1, "object-flip-horizontal-symbolic", "Replace Partition", "Format one existing partition for 02_OS."),
+            ("manual", 1, 1, "emblem-system-symbolic", "Manual Partitioning", "Create, format, keep, or delete partitions yourself."),
+        )
+        for key, gx, gy, icon, title, subtitle in modes:
+            btn, sub_lbl, rec_badge = self._make_mode_card(key, icon, title, subtitle, with_rec=(key == "dual_boot"))
+            self._mode_buttons[key] = btn
+            self._mode_subtitles[key] = sub_lbl
+            if rec_badge is not None:
+                self._dual_rec_badge = rec_badge
+            mode_grid.attach(btn, gx, gy, 1, 1)
+        col.append(mode_grid)
+
+        # Dual-boot split panel
         self._dual_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
         self._dual_box.add_css_class("setup-surface")
         self._dual_box.set_visible(False)
 
+        self._esp_strategy_pill = Gtk.Label(label="", xalign=0, wrap=True)
+        self._esp_strategy_pill.add_css_class("info-box")
+        self._esp_strategy_pill.set_visible(False)
+        self._dual_box.append(self._esp_strategy_pill)
+
         self._dual_grp = make_group(
             Adw,
             title="Dual-Boot Space Allocation",
-            description="Existing EFI System Partition is mounted at /boot without formatting.",
+            description="Existing EFI System Partition is mounted without formatting.",
         )
         self._use_free_row = make_switch_row(
             Adw,
@@ -811,13 +949,13 @@ class DiskPage(Gtk.Box):
         self._dual_grp.add(self._shrink_part_row)
         self._dual_box.append(self._dual_grp)
 
-        self._slider_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        self._slider_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
         readout = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
         self._left_size_lbl = Gtk.Label(label="Existing OS: --", xalign=0)
-        self._left_size_lbl.add_css_class("mono-value")
+        self._left_size_lbl.add_css_class("split-readout")
         self._left_size_lbl.set_hexpand(True)
         self._right_size_lbl = Gtk.Label(label="02_OS: --", xalign=1)
-        self._right_size_lbl.add_css_class("mono-value")
+        self._right_size_lbl.add_css_class("split-readout-accent")
         readout.append(self._left_size_lbl)
         readout.append(self._right_size_lbl)
         self._slider_box.append(readout)
@@ -879,22 +1017,89 @@ class DiskPage(Gtk.Box):
         self._manual_box.append(self._manual_list)
         col.append(self._manual_box)
 
-        # Filesystem, Graphics & LUKS2 Encryption group
-        fs_grp = make_group(Adw, title="Filesystem, Graphics & Disk Encryption")
-        self._fs_row = make_combo_row(
-            Adw,
-            "Root filesystem",
-            "ext4 is simple and proven; btrfs adds compressed subvolumes (@, @home, @log, @pkg)",
-        )
-        self._fs_row.set_model(Gtk.StringList.new(["ext4 (Recommended default)", "btrfs (zstd compression)"]))
-        self._fs_row.set_selected(0 if plan.filesystem == "ext4" else 1)
-        self._fs_row.connect("notify::selected", self._on_fs_changed)
-        fs_grp.add(self._fs_row)
+        # Security, Filesystem & Graphics Options Card
+        fs_grp = make_group(Adw, title="Encryption, Filesystem & Graphics")
 
+        # LUKS2 Full-Disk Encryption expander with shield icon & match check
+        self._luks_exp = make_expander_row(
+            Adw,
+            "LUKS2 Full-Disk Encryption",
+            "Protects your data at rest with a boot-time passphrase",
+            show_enable_switch=True,
+        )
+        luks_ico = Gtk.Image.new_from_icon_name("security-high-symbolic")
+        luks_ico.add_css_class("cyan-check")
+        self._luks_exp.add_prefix(luks_ico)
+        self._luks_exp.set_enable_expansion(plan.encrypt_luks)
+        self._luks_exp.connect("notify::enable-expansion", self._on_luks_toggled)
+
+        self._luks_pass = Adw.PasswordEntryRow(title=esc("Encryption passphrase (min. 8 characters)"))
+        self._luks_pass.connect("changed", self._on_luks_text_changed)
+        self._luks_confirm = Adw.PasswordEntryRow(title=esc("Confirm encryption passphrase"))
+        self._luks_confirm.connect("changed", self._on_luks_text_changed)
+        self._luks_exp.add_row(self._luks_pass)
+        self._luks_exp.add_row(self._luks_confirm)
+
+        meter_row = Adw.PreferencesRow()
+        meter_row.set_activatable(False)
+        meter_wrap = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        meter_wrap.set_margin_top(8)
+        meter_wrap.set_margin_bottom(10)
+        meter_wrap.set_margin_start(14)
+        meter_wrap.set_margin_end(14)
+        self._luks_meter = StrengthMeter()
+        meter_wrap.append(self._luks_meter)
+
+        self._luks_match_pill = Gtk.Label(label="✓ Passphrases match", xalign=0)
+        self._luks_match_pill.add_css_class("status-pill-ok")
+        self._luks_match_pill.set_halign(Gtk.Align.START)
+        self._luks_match_pill.set_visible(False)
+        meter_wrap.append(self._luks_match_pill)
+
+        caution = Gtk.Label(
+            label="Important: If you lose your LUKS2 passphrase, your encrypted data cannot be recovered.",
+            xalign=0,
+            wrap=True,
+        )
+        caution.add_css_class("caution-box")
+        meter_wrap.append(caution)
+        self._luks_err = Gtk.Label(label="", xalign=0, wrap=True)
+        self._luks_err.add_css_class("danger-box")
+        self._luks_err.set_visible(False)
+        meter_wrap.append(self._luks_err)
+        meter_row.set_child(meter_wrap)
+        self._luks_exp.add_row(meter_row)
+        fs_grp.add(self._luks_exp)
+
+        # Filesystem segmented pill row
+        self._fs_action_row = make_action_row(
+            Adw,
+            "Root Filesystem",
+            "ext4 is proven & fast; btrfs adds zstd-compressed snapshots (@, @home, @log, @pkg)",
+        )
+        self._fs_action_row.set_activatable(False)
+        seg_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
+        seg_box.add_css_class("segmented-box")
+        seg_box.set_valign(Gtk.Align.CENTER)
+        self._fs_ext4_btn = Gtk.Button(label="ext4 (Recommended)")
+        self._fs_ext4_btn.add_css_class("flat")
+        self._fs_ext4_btn.add_css_class("segmented-btn")
+        self._fs_ext4_btn.connect("clicked", lambda _b: self._set_filesystem("ext4"))
+        self._fs_btrfs_btn = Gtk.Button(label="btrfs (Snapshots)")
+        self._fs_btrfs_btn.add_css_class("flat")
+        self._fs_btrfs_btn.add_css_class("segmented-btn")
+        self._fs_btrfs_btn.connect("clicked", lambda _b: self._set_filesystem("btrfs"))
+        seg_box.append(self._fs_ext4_btn)
+        seg_box.append(self._fs_btrfs_btn)
+        self._fs_action_row.add_suffix(seg_box)
+        fs_grp.add(self._fs_action_row)
+        self._sync_fs_pills()
+
+        # Graphics driver selector
         self._gfx_codes = ("auto", "open_source", "nvidia_open")
         self._gfx_row = make_combo_row(
             Adw,
-            "Graphics driver",
+            "Graphics Driver",
             "Automatic selects open-source Mesa or NVIDIA open kernel module (Turing+)",
         )
         self._gfx_row.set_model(
@@ -909,46 +1114,6 @@ class DiskPage(Gtk.Box):
         self._gfx_row.connect("notify::selected", self._on_gfx_changed)
         fs_grp.add(self._gfx_row)
 
-        self._luks_exp = make_expander_row(
-            Adw,
-            "Encrypt root partition (LUKS2)",
-            "Protects your data at rest with a boot-time passphrase",
-            show_enable_switch=True,
-        )
-        self._luks_exp.set_enable_expansion(plan.encrypt_luks)
-        self._luks_exp.connect("notify::enable-expansion", self._on_luks_toggled)
-
-        self._luks_pass = Adw.PasswordEntryRow(title=esc("Encryption passphrase (min. 8 characters)"))
-        self._luks_pass.connect("changed", self._on_luks_text_changed)
-        self._luks_confirm = Adw.PasswordEntryRow(title=esc("Confirm encryption passphrase"))
-        self._luks_confirm.connect("changed", self._on_luks_text_changed)
-        self._luks_exp.add_row(self._luks_pass)
-        self._luks_exp.add_row(self._luks_confirm)
-
-        meter_row = Adw.PreferencesRow()
-        meter_row.set_activatable(False)
-        meter_wrap = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
-        meter_wrap.set_margin_top(6)
-        meter_wrap.set_margin_bottom(10)
-        meter_wrap.set_margin_start(14)
-        meter_wrap.set_margin_end(14)
-        self._luks_meter = StrengthMeter()
-        meter_wrap.append(self._luks_meter)
-        caution = Gtk.Label(
-            label="Important: If you lose your LUKS2 passphrase, your encrypted data cannot be recovered.",
-            xalign=0,
-            wrap=True,
-        )
-        caution.add_css_class("caution-box")
-        meter_wrap.append(caution)
-        self._luks_err = Gtk.Label(label="", xalign=0, wrap=True)
-        self._luks_err.add_css_class("danger-box")
-        self._luks_err.set_visible(False)
-        meter_wrap.append(self._luks_err)
-        meter_row.set_child(meter_wrap)
-        self._luks_exp.add_row(meter_row)
-
-        fs_grp.add(self._luks_exp)
         col.append(fs_grp)
 
         # Inline disk validation feedback
@@ -959,13 +1124,19 @@ class DiskPage(Gtk.Box):
 
         self.append(_scroll_clamp(col, max_width=760))
 
+    def set_dark_mode(self, dark: bool) -> None:
+        self._before_bar.set_dark_mode(dark)
+        self._after_bar.set_dark_mode(dark)
+
     def _make_mode_card(
         self,
         key: str,
         icon: str,
         title: str,
         subtitle: str,
-    ) -> tuple[Gtk.Button, Gtk.Label]:
+        *,
+        with_rec: bool = False,
+    ) -> tuple[Gtk.Button, Gtk.Label, Gtk.Label | None]:
         btn = Gtk.Button()
         btn.add_css_class("flat")
         btn.add_css_class("mode-card")
@@ -977,16 +1148,81 @@ class DiskPage(Gtk.Box):
         ico.set_margin_top(2)
         row.append(ico)
 
-        txt = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+        txt = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=3)
+        txt.set_hexpand(True)
+        head = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
         t = Gtk.Label(label=title, xalign=0, wrap=True)
         t.add_css_class("mode-card-title")
+        head.append(t)
+        rec = None
+        if with_rec:
+            rec = Gtk.Label(label="Recommended")
+            rec.add_css_class("recommended-pill")
+            rec.set_visible(False)
+            head.append(rec)
         s = Gtk.Label(label=subtitle, xalign=0, wrap=True)
         s.add_css_class("mode-card-sub")
-        txt.append(t)
+        txt.append(head)
         txt.append(s)
         row.append(txt)
         btn.set_child(row)
-        return btn, s
+        return btn, s, rec
+
+    def _rebuild_disk_strip(self, disks: list[DiskInfo]) -> None:
+        while (ch := self._disk_strip.get_first_child()) is not None:
+            self._disk_strip.remove(ch)
+        self._disk_cards.clear()
+
+        for d in disks:
+            btn = Gtk.Button()
+            btn.add_css_class("flat")
+            btn.add_css_class("disk-card")
+            btn.connect("clicked", lambda _b, dev=d.dev_path: self._on_disk_card_clicked(dev))
+
+            box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=5)
+            top = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+            ico_name = "drive-harddisk-solidstate-symbolic" if d.transport in ("nvme", "sata") else "drive-harddisk-symbolic"
+            ico = Gtk.Image.new_from_icon_name(ico_name)
+            ico.set_pixel_size(20)
+            title = Gtk.Label(label=d.model or d.dev_path, xalign=0)
+            title.add_css_class("mode-card-title")
+            title.set_ellipsize(3)
+            title.set_hexpand(True)
+            size_lbl = Gtk.Label(label=format_bytes(d.size_bytes), xalign=1)
+            size_lbl.add_css_class("mono-tag")
+            top.append(ico)
+            top.append(title)
+            top.append(size_lbl)
+            box.append(top)
+
+            meta = Gtk.Label(label=f"{d.dev_path} · {(d.transport or 'disk').upper()} · {(d.pttype or 'unpartitioned').upper()}", xalign=0)
+            meta.add_css_class("dim-meta")
+            box.append(meta)
+
+            if d.detected_oses:
+                os_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+                for os_info in d.detected_oses[:2]:
+                    pill = Gtk.Label(label=os_info.name)
+                    pill.add_css_class("status-pill")
+                    os_row.append(pill)
+                box.append(os_row)
+
+            btn.set_child(box)
+            self._disk_strip.append(btn)
+            self._disk_cards[d.dev_path] = btn
+
+    def _on_disk_card_clicked(self, dev_path: str) -> None:
+        if self._syncing or self._probe is None:
+            return
+        disk = self._probe.find_disk(dev_path)
+        if disk is None:
+            return
+        self._syncing = True
+        try:
+            self._apply_selected_disk(disk)
+        finally:
+            self._syncing = False
+        self._refresh_ui()
 
     def current_disk(self) -> DiskInfo | None:
         if self._probe is None or not self._probe.disks:
@@ -1011,11 +1247,7 @@ class DiskPage(Gtk.Box):
                     esc("Automatic selects open-source Mesa or NVIDIA open kernel module (Turing+)")
                 )
 
-            labels = [
-                f"{d.display_name}" + (f" ({', '.join(o.name for o in d.detected_oses)})" if d.detected_oses else "")
-                for d in probe.disks
-            ]
-            self._disk_row.set_model(Gtk.StringList.new(labels))
+            self._rebuild_disk_strip(probe.disks)
             has_disks = bool(probe.disks)
             self._no_disk_box.set_visible(not has_disks)
             if not has_disks:
@@ -1027,15 +1259,9 @@ class DiskPage(Gtk.Box):
                     self._no_disk_title.set_label(
                         "No eligible disk (>= 16 GiB) was detected."
                     )
-            self._disk_row.set_sensitive(has_disks)
             if has_disks:
-                selected_idx = 0
-                for idx, d in enumerate(probe.disks):
-                    if d.dev_path == self._plan.target_disk:
-                        selected_idx = idx
-                        break
-                self._disk_row.set_selected(selected_idx)
-                self._apply_selected_disk(probe.disks[selected_idx])
+                chosen = probe.find_disk(self._plan.target_disk) or probe.disks[0]
+                self._apply_selected_disk(chosen)
         finally:
             self._syncing = False
         self._refresh_ui()
@@ -1055,7 +1281,6 @@ class DiskPage(Gtk.Box):
             p for p in disk.partitions if not p.is_esp and p.size_bytes >= MIN_ROOT_BYTES
         ]
 
-        # Populate dual-boot shrink combo
         shrink_labels = []
         for p in self._dual_candidates:
             tag = p.detected_os or p.label or (p.fs_type or "partition")
@@ -1089,7 +1314,6 @@ class DiskPage(Gtk.Box):
             self._plan.free_space_size_bytes = None
         self._use_free_row.set_active(self._plan.use_free_space)
 
-        # Populate replace combo
         rep_labels = [
             f"{p.dev_path} · {p.detected_os or p.label or p.fs_type or 'data'} · {format_bytes(p.size_bytes)}"
             for p in self._replace_candidates
@@ -1104,11 +1328,12 @@ class DiskPage(Gtk.Box):
         else:
             self._plan.replace_partition = None
 
-        # Enable/disable dual_boot and replace cards accurately
         has_os = bool(disk.detected_oses)
         has_esp_if_uefi = self._plan.firmware != "uefi" or bool(disk.esp_partitions)
         can_dual = has_os and has_esp_if_uefi
         self._mode_buttons["dual_boot"].set_sensitive(can_dual)
+        if self._dual_rec_badge is not None:
+            self._dual_rec_badge.set_visible(can_dual)
         if not has_os:
             self._mode_subtitles["dual_boot"].set_label("Unavailable — no existing OS detected on this disk.")
         elif not has_esp_if_uefi:
@@ -1165,18 +1390,6 @@ class DiskPage(Gtk.Box):
         self._plan.manual_partitions = specs
         self._rebuild_manual_list()
         if notify:
-            self._refresh_ui()
-
-    def _on_disk_changed(self, row: Adw.ComboRow, _pspec) -> None:
-        if self._syncing or self._probe is None:
-            return
-        idx = row.get_selected()
-        if 0 <= idx < len(self._probe.disks):
-            self._syncing = True
-            try:
-                self._apply_selected_disk(self._probe.disks[idx])
-            finally:
-                self._syncing = False
             self._refresh_ui()
 
     def _select_mode(self, mode: str) -> None:
@@ -1297,10 +1510,20 @@ class DiskPage(Gtk.Box):
             self._plan.replace_partition_size_bytes = p.size_bytes
             self._refresh_ui()
 
-    def _on_fs_changed(self, row: Adw.ComboRow, _pspec) -> None:
-        self._plan.filesystem = "btrfs" if row.get_selected() == 1 else "ext4"
+    def _set_filesystem(self, fs: str) -> None:
+        self._plan.filesystem = "btrfs" if fs == "btrfs" else "ext4"
+        self._sync_fs_pills()
         self._update_bars()
         self._on_change()
+
+    def _sync_fs_pills(self) -> None:
+        is_btrfs = self._plan.filesystem == "btrfs"
+        if is_btrfs:
+            self._fs_ext4_btn.remove_css_class("selected")
+            self._fs_btrfs_btn.add_css_class("selected")
+        else:
+            self._fs_ext4_btn.add_css_class("selected")
+            self._fs_btrfs_btn.remove_css_class("selected")
 
     def _on_gfx_changed(self, row: Adw.ComboRow, _pspec) -> None:
         idx = row.get_selected()
@@ -1325,17 +1548,22 @@ class DiskPage(Gtk.Box):
             if not p1:
                 self._luks_err.set_label("Enter an encryption passphrase (at least 8 characters).")
                 self._luks_err.set_visible(True)
+                self._luks_match_pill.set_visible(False)
             elif len(p1) < MIN_LUKS_PASSPHRASE_LEN:
                 self._luks_err.set_label(f"Passphrase must be at least {MIN_LUKS_PASSPHRASE_LEN} characters.")
                 self._luks_err.set_visible(True)
+                self._luks_match_pill.set_visible(False)
             elif p1 != p2:
                 self._luks_err.set_label("Encryption passphrases do not match.")
                 self._luks_err.set_visible(True)
+                self._luks_match_pill.set_visible(False)
             else:
                 self._luks_err.set_visible(False)
+                self._luks_match_pill.set_visible(True)
         else:
             self._plan.luks_passphrase = ""
             self._luks_err.set_visible(False)
+            self._luks_match_pill.set_visible(False)
         self._on_change()
 
     def luks_confirmed_ok(self) -> bool:
@@ -1420,6 +1648,12 @@ class DiskPage(Gtk.Box):
             self._refresh_ui()
 
     def _refresh_ui(self) -> None:
+        for dev, btn in self._disk_cards.items():
+            if dev == self._plan.target_disk:
+                btn.add_css_class("selected")
+            else:
+                btn.remove_css_class("selected")
+
         for key, btn in self._mode_buttons.items():
             if key == self._plan.mode:
                 btn.add_css_class("selected")
@@ -1429,24 +1663,30 @@ class DiskPage(Gtk.Box):
         self._dual_box.set_visible(self._plan.mode == "dual_boot")
         self._replace_grp.set_visible(self._plan.mode == "replace")
         self._manual_box.set_visible(self._plan.mode == "manual")
-        self._fs_row.set_visible(self._plan.mode != "manual")
+        self._fs_action_row.set_visible(self._plan.mode != "manual")
 
         if self._plan.mode == "dual_boot":
             strategy = resolve_dual_boot_esp_strategy(self._plan, self._probe)
+            disk = self.current_disk()
+            esp = disk.esp_partitions[0] if (disk and disk.esp_partitions) else None
             if strategy == "xbootldr":
+                esp_sz = format_bytes(esp.size_bytes) if esp else "Small"
+                self._esp_strategy_pill.set_label(
+                    f"✓ {esp_sz} existing ESP detected → Keeping it intact at /efi and creating a separate 1 GiB /boot (XBOOTLDR) safely."
+                )
+                self._esp_strategy_pill.set_visible(True)
                 self._dual_grp.set_description(
-                    esc(
-                        "Small existing ESP detected: mounted at /efi without formatting; "
-                        "a new 1 GiB FAT32 /boot (XBOOTLDR) partition will hold 02_OS kernels."
-                    )
+                    esc("Existing ESP stays untouched at /efi; 02_OS kernels install into a new 1 GiB FAT32 /boot.")
                 )
             elif self._plan.firmware == "bios":
+                self._esp_strategy_pill.set_visible(False)
                 self._dual_grp.set_description(
                     esc("Legacy BIOS mode: installs GRUB with os-prober to preserve existing OS boot entries.")
                 )
             else:
+                self._esp_strategy_pill.set_visible(False)
                 self._dual_grp.set_description(
-                    esc("Existing EFI System Partition is mounted at /boot without formatting.")
+                    esc("Existing EFI System Partition has ample free space and is mounted at /boot without formatting.")
                 )
             using_free = self._plan.use_free_space
             self._shrink_part_row.set_visible(not using_free)
@@ -1591,7 +1831,7 @@ class DiskPage(Gtk.Box):
 
 
 # ─────────────────────────────────────────────────────────────────────────────
-# 6. Account & System Page
+# 6. User Account Creation Page (Live Personalized Avatar Header!)
 # ─────────────────────────────────────────────────────────────────────────────
 class AccountPage(Gtk.Box):
     def __init__(self, plan: InstallPlan, on_change: Callable[[], None]) -> None:
@@ -1604,12 +1844,35 @@ class AccountPage(Gtk.Box):
         col = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14)
         col.append(
             _page_heading(
-                "Account & System",
-                "Create your personal account and choose optional system extras.",
+                "Create Your Account",
+                "Set up your personal login, password, and optional developer toolchain.",
+                kicker="Step 5 of 6",
             )
         )
 
-        acct_grp = make_group(Adw, title="Your Account")
+        # Live Personalized Avatar Preview Card
+        avatar_card = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=16)
+        avatar_card.add_css_class("setup-surface")
+        self._avatar_lbl = Gtk.Label(label="02")
+        self._avatar_lbl.add_css_class("avatar-circle")
+        self._avatar_lbl.set_halign(Gtk.Align.CENTER)
+        self._avatar_lbl.set_valign(Gtk.Align.CENTER)
+
+        av_txt = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=3)
+        av_txt.set_valign(Gtk.Align.CENTER)
+        av_txt.set_hexpand(True)
+        self._preview_name = Gtk.Label(label="Your 02_OS Account", xalign=0)
+        self._preview_name.add_css_class("choice-card-title")
+        self._preview_handle = Gtk.Label(label=f"@user · {plan.hostname or '02os'}", xalign=0)
+        self._preview_handle.add_css_class("mono-tag")
+        self._preview_handle.set_halign(Gtk.Align.START)
+        av_txt.append(self._preview_name)
+        av_txt.append(self._preview_handle)
+        avatar_card.append(self._avatar_lbl)
+        avatar_card.append(av_txt)
+        col.append(avatar_card)
+
+        acct_grp = make_group(Adw, title="Identity & Device Name")
         self._fullname_row = Adw.EntryRow(title=esc("Full name"))
         self._fullname_row.set_text(plan.full_name)
         self._fullname_row.connect("changed", self._on_fullname_changed)
@@ -1628,7 +1891,7 @@ class AccountPage(Gtk.Box):
 
         pw_grp = make_group(
             Adw,
-            title="Password",
+            title="Login Password",
             description="Minimum 4 characters (8+ strongly recommended). Hashed with SHA-512 ($6$).",
         )
         self._pw_row = Adw.PasswordEntryRow(title=esc("Password"))
@@ -1640,18 +1903,23 @@ class AccountPage(Gtk.Box):
 
         meter_row = Adw.PreferencesRow()
         meter_row.set_activatable(False)
-        m_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
-        m_box.set_margin_top(6)
-        m_box.set_margin_bottom(8)
+        m_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        m_box.set_margin_top(8)
+        m_box.set_margin_bottom(10)
         m_box.set_margin_start(14)
         m_box.set_margin_end(14)
         self._meter = StrengthMeter()
         m_box.append(self._meter)
+        self._pw_match_pill = Gtk.Label(label="✓ Passwords match", xalign=0)
+        self._pw_match_pill.add_css_class("status-pill-ok")
+        self._pw_match_pill.set_halign(Gtk.Align.START)
+        self._pw_match_pill.set_visible(False)
+        m_box.append(self._pw_match_pill)
         meter_row.set_child(m_box)
         pw_grp.add(meter_row)
         col.append(pw_grp)
 
-        opt_grp = make_group(Adw, title="Privileges & Packages")
+        opt_grp = make_group(Adw, title="Privileges & Toolchain")
         self._admin_row = make_switch_row(
             Adw,
             "Administrator (sudo)",
@@ -1664,7 +1932,7 @@ class AccountPage(Gtk.Box):
         self._dev_row = make_switch_row(
             Adw,
             "Install Developer Tools",
-            "Include compilers, SDKs, and the 02_OS developer package list (O2OS_DEVELOPER=1)",
+            "Git, Rust/Go/Node toolchains, compilers, and the 02_OS developer stack",
             active=plan.install_developer_tools,
         )
         self._dev_row.connect("notify::active", self._on_fields_changed)
@@ -1681,7 +1949,25 @@ class AccountPage(Gtk.Box):
         self._warn_lbl.set_visible(False)
         col.append(self._warn_lbl)
 
-        self.append(_scroll_clamp(col, max_width=660))
+        self.append(_scroll_clamp(col, max_width=700))
+        self._update_avatar()
+
+    def _update_avatar(self) -> None:
+        full = self._plan.full_name.strip()
+        user = self._plan.username.strip() or "user"
+        host = self._plan.hostname.strip() or "02os"
+        parts = [p for p in full.split() if p]
+        if len(parts) >= 2:
+            initials = (parts[0][0] + parts[-1][0]).upper()
+        elif parts:
+            initials = parts[0][:2].upper()
+        elif self._plan.username.strip():
+            initials = self._plan.username.strip()[:2].upper()
+        else:
+            initials = "02"
+        self._avatar_lbl.set_label(initials)
+        self._preview_name.set_label(full or user)
+        self._preview_handle.set_label(f"@{user} · {host}")
 
     def _on_fullname_changed(self, row: Adw.EntryRow) -> None:
         self._plan.full_name = row.get_text()
@@ -1709,10 +1995,14 @@ class AccountPage(Gtk.Box):
         self._plan.is_admin = self._admin_row.get_active()
         self._plan.install_developer_tools = self._dev_row.get_active()
 
+        self._update_avatar()
         self._meter.update(self._plan.password)
+        pw = self._pw_row.get_text()
+        pw2 = self._pw_confirm_row.get_text()
+        self._pw_match_pill.set_visible(len(pw) >= MIN_PASSWORD_LEN and pw == pw2)
+
         errs = self._collect_errors()
-        # Show validation messages once the user has started typing in any relevant field.
-        touched = bool(self._plan.username or self._plan.password or self._pw_confirm_row.get_text())
+        touched = bool(self._plan.username or self._plan.password or pw2)
         if errs and touched:
             self._err_lbl.set_label(" • ".join(errs))
             self._err_lbl.set_visible(True)
@@ -1751,7 +2041,7 @@ class AccountPage(Gtk.Box):
 
 
 # ─────────────────────────────────────────────────────────────────────────────
-# 7. Review & Confirm Page
+# 7. Review & Confirmation Page (3-Column Summary Chips + Crystal-Clear Ledger)
 # ─────────────────────────────────────────────────────────────────────────────
 class ReviewPage(Gtk.Box):
     def __init__(
@@ -1768,7 +2058,7 @@ class ReviewPage(Gtk.Box):
         self._on_refresh_network = on_refresh_network
         self._require_typed_disk = False
         self._probe: HostProbe | None = None
-        self._preflight_state: str = "na"  # "na" | "running" | "passed" | "failed"
+        self._preflight_state: str = "na"
         self._verified_shrink_key: tuple[str, int] | None = None
         self._preflight_seq = 0
         self._blocking_errors: list[str] = []
@@ -1777,7 +2067,8 @@ class ReviewPage(Gtk.Box):
         col.append(
             _page_heading(
                 "Review & Confirm",
-                "Check every detail carefully before writing changes to disk.",
+                "Inspect your summary and disk ledger before writing any changes.",
+                kicker="Step 6 of 6",
             )
         )
 
@@ -1817,7 +2108,7 @@ class ReviewPage(Gtk.Box):
         col.append(self._preflight_box)
 
         self._sim_note = Gtk.Label(
-            label="Dry-Run Mode active: clicking Install runs a safe simulation and will NOT modify any disk.",
+            label="Dry-Run Mode active: clicking Start Dry-Run Simulation validates your full configuration without touching any disk.",
             xalign=0,
             wrap=True,
         )
@@ -1825,23 +2116,29 @@ class ReviewPage(Gtk.Box):
         self._sim_note.set_visible(False)
         col.append(self._sim_note)
 
-        # Summary card
-        self._summary_grp = make_group(Adw, title="System Summary")
-        col.append(self._summary_grp)
-        self._summary_rows: list[Adw.ActionRow] = []
+        # Compact 3-Column Summary Chips
+        chips_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+        chips_row.set_homogeneous(True)
+        self._chip_region = self._make_summary_chip("REGION & KEYBOARD")
+        self._chip_account = self._make_summary_chip("ACCOUNT & SECURITY")
+        self._chip_target = self._make_summary_chip("TARGET & BOOTLOADER")
+        chips_row.append(self._chip_region[0])
+        chips_row.append(self._chip_account[0])
+        chips_row.append(self._chip_target[0])
+        col.append(chips_row)
 
-        # Disk changes table
+        # Crystal-Clear Disk Action Ledger
         self._actions_grp = make_group(
             Adw,
-            title="Planned Disk Changes",
-            description="All operations run only after you click Install 02_OS.",
+            title="Disk Action Ledger",
+            description="No changes are written until you confirm and click Install 02_OS.",
         )
         col.append(self._actions_grp)
         self._action_rows: list[Adw.ActionRow] = []
 
-        # Safety confirmation box
+        # Safety Acknowledgement Card
         confirm_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
-        confirm_box.add_css_class("setup-surface")
+        confirm_box.add_css_class("setup-surface-tint")
 
         self._typed_wrap = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
         self._typed_prompt = Gtk.Label(label="", xalign=0, wrap=True)
@@ -1854,13 +2151,28 @@ class ReviewPage(Gtk.Box):
         confirm_box.append(self._typed_wrap)
 
         self._confirm_check = Gtk.CheckButton(
-            label="I confirm these changes and understand erased data cannot be recovered."
+            label="I have backed up important files and confirm these disk changes."
         )
         self._confirm_check.connect("toggled", lambda _c: self._on_confirm_changed())
         confirm_box.append(self._confirm_check)
         col.append(confirm_box)
 
-        self.append(_scroll_clamp(col, max_width=720))
+        self.append(_scroll_clamp(col, max_width=760))
+
+    @staticmethod
+    def _make_summary_chip(title: str) -> tuple[Gtk.Box, Gtk.Label, Gtk.Label]:
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        box.add_css_class("summary-chip")
+        k = Gtk.Label(label=title, xalign=0)
+        k.add_css_class("summary-chip-title")
+        val = Gtk.Label(label="", xalign=0, wrap=True)
+        val.add_css_class("summary-chip-value")
+        sub = Gtk.Label(label="", xalign=0, wrap=True)
+        sub.add_css_class("summary-chip-sub")
+        box.append(k)
+        box.append(val)
+        box.append(sub)
+        return box, val, sub
 
     def _on_recheck_clicked(self, _btn) -> None:
         if self._on_refresh_network is not None:
@@ -1925,7 +2237,6 @@ class ReviewPage(Gtk.Box):
         *,
         verified_shrink: tuple[str, int] | None = None,
     ) -> None:
-        # Reset confirmation whenever returning to Review so stale clicks never bypass safety.
         self._probe = probe
         self._confirm_check.set_active(False)
         self._typed_entry.set_text("")
@@ -1960,40 +2271,26 @@ class ReviewPage(Gtk.Box):
         else:
             self._battery_banner.set_revealed(False)
 
-        for r in self._summary_rows:
-            self._summary_grp.remove(r)
-        self._summary_rows.clear()
-
-        kb_val = self._plan.keyboard_layout + (
+        # Populate 3-column summary chips
+        kb_val = self._plan.keyboard_layout.upper() + (
             f" ({self._plan.keyboard_variant})" if self._plan.keyboard_variant else ""
         )
+        self._chip_region[1].set_label(self._plan.locale)
+        self._chip_region[2].set_label(f"Keymap: {kb_val}\nTZ: {self._plan.timezone}")
+
+        sec_tags = ["UFW Active", "0700 Home"]
+        if self._plan.encrypt_luks:
+            sec_tags.insert(0, "LUKS2")
+        if self._plan.install_developer_tools:
+            sec_tags.append("Dev Tools")
+        self._chip_account[1].set_label(f"@{self._plan.username or 'user'} · {self._plan.hostname}")
+        self._chip_account[2].set_label(" · ".join(sec_tags))
+
         timeout = self._plan.resolved_bootloader_timeout()
-        boot_val = (
-            f"{'systemd-boot' if self._plan.firmware == 'uefi' else 'GRUB'} · "
-            f"{timeout}s boot menu" + (" (hold Space anytime)" if timeout == 0 else " (dual-boot)")
-        )
-        acct_val = f"{self._plan.username}" + (
-            f" ({self._plan.full_name})" if self._plan.full_name else ""
-        ) + (" · Administrator" if self._plan.is_admin else " · Standard user")
+        loader = "systemd-boot" if self._plan.firmware == "uefi" else "GRUB"
         gfx_val = resolve_gfx_driver(self._plan, probe)
-        sys_val = (
-            f"Hostname: {self._plan.hostname} · GNOME Desktop · PipeWire · NetworkManager · ufw · zram"
-            + (" · Developer Tools" if self._plan.install_developer_tools else "")
-        )
-        items = [
-            ("Language & Locale", self._plan.locale),
-            ("Keyboard", kb_val),
-            ("Timezone", f"{self._plan.timezone} (NTP enabled)"),
-            ("Account", acct_val),
-            ("Graphics Driver", gfx_val),
-            ("System", sys_val),
-            ("Bootloader", boot_val),
-        ]
-        for title, value in items:
-            row = make_action_row(Adw, title, value)
-            row.set_activatable(False)
-            self._summary_grp.add(row)
-            self._summary_rows.append(row)
+        self._chip_target[1].set_label(f"{self._plan.target_disk} ({self._plan.filesystem})")
+        self._chip_target[2].set_label(f"{loader} ({timeout}s) · {gfx_val}")
 
         for r in self._action_rows:
             self._actions_grp.remove(r)
@@ -2034,7 +2331,6 @@ class ReviewPage(Gtk.Box):
         else:
             self._typed_wrap.set_visible(False)
 
-        # Automatic read-only shrink preflight before enabling Install on dual-boot shrink!
         needs_shrink = self._plan.mode == "dual_boot" and not self._plan.use_free_space
         if needs_shrink:
             cur_key = (
@@ -2077,19 +2373,19 @@ class ReviewPage(Gtk.Box):
         if self._preflight_state == "running":
             return "Waiting for automatic read-only shrink preflight check..."
         if self._preflight_state == "failed":
-            return "Shrink preflight failed — resolve the issue or return to Disk step."
-        return "Confirm the changes above to enable installation."
+            return "Shrink preflight failed — resolve the issue or return to Storage step."
+        return "Confirm the backup acknowledgement above to enable installation."
 
 
 # ─────────────────────────────────────────────────────────────────────────────
-# 8. Installing Page
+# 8. Installation Progress Page (Porcelain Showcase Carousel + Expandable Log)
 # ─────────────────────────────────────────────────────────────────────────────
 class InstallingPage(Gtk.Box):
     _STAGES: tuple[tuple[str, str], ...] = (
-        ("prepare", "Prepare disks"),
-        ("base", "Base system"),
-        ("desktop", "Desktop & apps"),
-        ("bootloader", "Bootloader & splash"),
+        ("prepare", "Prepare"),
+        ("base", "Base OS"),
+        ("desktop", "Desktop"),
+        ("bootloader", "Bootloader"),
         ("verify", "Verify"),
     )
 
@@ -2109,19 +2405,45 @@ class InstallingPage(Gtk.Box):
         self._stage_dots: dict[str, Gtk.Label] = {}
         self._stage_labels: dict[str, Gtk.Label] = {}
         self._stage_lines: list[Gtk.Box] = []
+        self._slide_dots: list[Gtk.Box] = []
 
         col = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=18)
         col.append(
             _page_heading(
                 "Installing 02_OS",
-                "Sit back while 02_OS sets up your system. Keep power connected until installation finishes.",
+                "Relax while 02_OS sets up your desktop, security baseline, and bootloader.",
+                kicker="Installing",
             )
         )
 
-        # 5-stage visual stepper
+        # Top Progress Hero
+        prog_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+        prog_box.add_css_class("setup-surface")
+
+        top_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
+        left_st = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+        left_st.set_hexpand(True)
+        self._status_lbl = Gtk.Label(label="Preparing installation...", xalign=0, wrap=True)
+        self._status_lbl.add_css_class("mode-card-title")
+        self._elapsed_lbl = Gtk.Label(label="Elapsed: 00:00", xalign=0)
+        self._elapsed_lbl.add_css_class("dim-meta")
+        left_st.append(self._status_lbl)
+        left_st.append(self._elapsed_lbl)
+
+        self._pct_lbl = Gtk.Label(label="0%", xalign=1)
+        self._pct_lbl.add_css_class("pct-hero")
+        top_row.append(left_st)
+        top_row.append(self._pct_lbl)
+        prog_box.append(top_row)
+
+        self._bar = Gtk.ProgressBar()
+        self._bar.add_css_class("install-progress")
+        prog_box.append(self._bar)
+
+        # Compact horizontal 5-milestone checklist
         stepper = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
         stepper.set_halign(Gtk.Align.CENTER)
-        stepper.add_css_class("setup-surface")
+        stepper.set_margin_top(4)
         for idx, (key, title) in enumerate(self._STAGES):
             item = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
             item.set_valign(Gtk.Align.CENTER)
@@ -2140,38 +2462,27 @@ class InstallingPage(Gtk.Box):
                 ln.set_valign(Gtk.Align.CENTER)
                 stepper.append(ln)
                 self._stage_lines.append(ln)
-        col.append(stepper)
-
-        # Progress bar + status + elapsed timer
-        prog_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
-        prog_box.add_css_class("setup-surface")
-        top_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-        self._status_lbl = Gtk.Label(label="Preparing installation...", xalign=0, wrap=True)
-        self._status_lbl.add_css_class("mode-card-title")
-        self._status_lbl.set_hexpand(True)
-        self._pct_lbl = Gtk.Label(label="0%", xalign=1)
-        self._pct_lbl.add_css_class("mono-value")
-        top_row.append(self._status_lbl)
-        top_row.append(self._pct_lbl)
-        prog_box.append(top_row)
-
-        self._bar = Gtk.ProgressBar()
-        self._bar.add_css_class("install-progress")
-        prog_box.append(self._bar)
-
-        self._elapsed_lbl = Gtk.Label(label="Elapsed: 00:00", xalign=1)
-        self._elapsed_lbl.add_css_class("dim-meta")
-        prog_box.append(self._elapsed_lbl)
+        prog_box.append(stepper)
         col.append(prog_box)
 
-        # Rotating feature highlight card
-        self._slide_card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        # Center 4-Card Porcelain Feature Carousel (auto-advances every 6s)
+        self._slide_card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
         self._slide_card.add_css_class("slide-card")
-        s_head = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-        self._slide_icon = Gtk.Image.new_from_icon_name("weather-clear-night-symbolic")
-        self._slide_icon.set_pixel_size(22)
-        self._slide_eyebrow = Gtk.Label(label="DESIGN", xalign=0)
+        s_head = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+        ico_circle = Gtk.Box()
+        ico_circle.add_css_class("choice-icon-circle-primary")
+        self._slide_icon = Gtk.Image.new_from_icon_name("preferences-desktop-theme-symbolic")
+        self._slide_icon.set_pixel_size(20)
+        self._slide_icon.set_halign(Gtk.Align.CENTER)
+        self._slide_icon.set_valign(Gtk.Align.CENTER)
+        self._slide_icon.set_hexpand(True)
+        self._slide_icon.set_vexpand(True)
+        ico_circle.append(self._slide_icon)
+
+        self._slide_eyebrow = Gtk.Label(label="DESKTOP STYLES", xalign=0)
         self._slide_eyebrow.add_css_class("status-pill")
+        self._slide_eyebrow.set_valign(Gtk.Align.CENTER)
+
         spacer = Gtk.Box()
         spacer.set_hexpand(True)
         prev_btn = Gtk.Button(icon_name="go-previous-symbolic")
@@ -2180,7 +2491,7 @@ class InstallingPage(Gtk.Box):
         next_btn = Gtk.Button(icon_name="go-next-symbolic")
         next_btn.add_css_class("flat")
         next_btn.connect("clicked", lambda _b: self._step_slide(1))
-        s_head.append(self._slide_icon)
+        s_head.append(ico_circle)
         s_head.append(self._slide_eyebrow)
         s_head.append(spacer)
         s_head.append(prev_btn)
@@ -2193,10 +2504,20 @@ class InstallingPage(Gtk.Box):
         self._slide_body.add_css_class("slide-body")
         self._slide_card.append(self._slide_title)
         self._slide_card.append(self._slide_body)
+
+        dots_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        dots_row.set_halign(Gtk.Align.CENTER)
+        dots_row.set_margin_top(4)
+        for _ in INSTALL_SLIDES:
+            d = Gtk.Box()
+            d.add_css_class("slide-dot")
+            dots_row.append(d)
+            self._slide_dots.append(d)
+        self._slide_card.append(dots_row)
         col.append(self._slide_card)
         self._render_slide()
 
-        # Error state box (hidden unless failure occurs)
+        # Error box (hidden unless failure occurs)
         self._error_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
         self._error_box.add_css_class("danger-box")
         self._error_box.set_visible(False)
@@ -2219,16 +2540,16 @@ class InstallingPage(Gtk.Box):
         self._error_box.append(err_btns)
         col.append(self._error_box)
 
-        # Expandable live redacted log drawer
-        self._log_expander = Gtk.Expander(label="View live installation log (redacted)")
+        # Collapsed-by-default expandable live log drawer
+        self._log_expander = Gtk.Expander(label="Show installation log (secret-redacted)")
         log_wrap = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
         log_wrap.set_margin_top(8)
 
         log_actions = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
         log_actions.set_halign(Gtk.Align.END)
-        copy_btn = Gtk.Button(label="Copy Log")
+        copy_btn = Gtk.Button(label="Copy Logs")
         copy_btn.connect("clicked", lambda _b: self._on_copy_log())
-        save_btn = Gtk.Button(label="Save Log")
+        save_btn = Gtk.Button(label="Save Log…")
         save_btn.connect("clicked", lambda _b: self._on_save_log())
         log_actions.append(copy_btn)
         log_actions.append(save_btn)
@@ -2241,14 +2562,14 @@ class InstallingPage(Gtk.Box):
         self._log_view.add_css_class("log-view")
 
         self._log_scroll = Gtk.ScrolledWindow()
-        self._log_scroll.set_min_content_height(210)
+        self._log_scroll.set_min_content_height(200)
         self._log_scroll.set_child(self._log_view)
         log_wrap.append(self._log_scroll)
 
         self._log_expander.set_child(log_wrap)
         col.append(self._log_expander)
 
-        self.append(_scroll_clamp(col, max_width=760))
+        self.append(_scroll_clamp(col, max_width=780))
 
     def begin(self) -> None:
         self.stop_timers()
@@ -2261,7 +2582,7 @@ class InstallingPage(Gtk.Box):
         self._elapsed_lbl.set_label("Elapsed: 00:00")
         self.set_stage("prepare", 2, "Preparing installation...")
         self._timer_id = GLib.timeout_add_seconds(1, self._tick_elapsed)
-        self._slide_timer_id = GLib.timeout_add_seconds(9, self._auto_advance_slide)
+        self._slide_timer_id = GLib.timeout_add_seconds(6, self._auto_advance_slide)
 
     def stop_timers(self) -> None:
         if self._timer_id:
@@ -2287,11 +2608,14 @@ class InstallingPage(Gtk.Box):
     def _render_slide(self) -> None:
         slide = INSTALL_SLIDES[self._slide_idx]
         self._slide_icon.set_from_icon_name(slide["icon"])
-        self._slide_eyebrow.set_label(
-            f"{slide['eyebrow']}  ·  {self._slide_idx + 1}/{len(INSTALL_SLIDES)}"
-        )
+        self._slide_eyebrow.set_label(slide["eyebrow"])
         self._slide_title.set_label(slide["title"])
         self._slide_body.set_label(slide["body"])
+        for idx, dot in enumerate(self._slide_dots):
+            if idx == self._slide_idx:
+                dot.add_css_class("active")
+            else:
+                dot.remove_css_class("active")
 
     def set_stage(self, stage: str, percent: int, message: str) -> None:
         keys = [k for k, _ in self._STAGES]
@@ -2368,7 +2692,7 @@ class InstallingPage(Gtk.Box):
 
 
 # ─────────────────────────────────────────────────────────────────────────────
-# 9. Complete Page
+# 9. Completion & Restart Page
 # ─────────────────────────────────────────────────────────────────────────────
 class CompletePage(Gtk.Box):
     def __init__(self, on_continue_testing: Callable[[], None]) -> None:
@@ -2378,38 +2702,42 @@ class CompletePage(Gtk.Box):
         outer.set_valign(Gtk.Align.CENTER)
         outer.set_vexpand(True)
 
-        badge = Gtk.Box()
-        badge.set_halign(Gtk.Align.CENTER)
-        badge.set_valign(Gtk.Align.CENTER)
-        badge.add_css_class("complete-badge")
-        check = Gtk.Image.new_from_icon_name("emblem-ok-symbolic")
-        check.set_pixel_size(40)
-        check.set_halign(Gtk.Align.CENTER)
-        check.set_valign(Gtk.Align.CENTER)
-        check.set_hexpand(True)
-        check.set_vexpand(True)
-        badge.append(check)
-        outer.append(badge)
+        self._portal_check = PortalEmblemWidget(logo_size=84, check_mode=True)
+        outer.append(self._portal_check)
 
-        self._title = Gtk.Label(label="02_OS is Ready")
+        self._title = Gtk.Label(label="02_OS is Ready!")
         self._title.add_css_class("hero-title")
         self._summary = Gtk.Label(
-            label="Installation completed cleanly. Restart your computer and remove the live USB installation medium when prompted.",
+            label="Installation completed cleanly. Restart your computer and remove the live USB medium when prompted.",
             wrap=True,
             justify=Gtk.Justification.CENTER,
         )
-        self._summary.set_max_width_chars(56)
+        self._summary.set_max_width_chars(58)
         self._summary.add_css_class("hero-subtitle")
         outer.append(self._title)
         outer.append(self._summary)
 
+        # Crisp 3-chip completion summary
+        chips = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        chips.set_halign(Gtk.Align.CENTER)
+        self._chip_disk = Gtk.Label(label="Target: /dev/nvme0n1")
+        self._chip_disk.add_css_class("status-pill")
+        self._chip_user = Gtk.Label(label="Account: user")
+        self._chip_user.add_css_class("status-pill-muted")
+        self._chip_sec = Gtk.Label(label="Firewall & Security Active")
+        self._chip_sec.add_css_class("status-pill-ok")
+        chips.append(self._chip_disk)
+        chips.append(self._chip_user)
+        chips.append(self._chip_sec)
+        outer.append(chips)
+
         tip = Gtk.Label(
-            label="Tip: Remove your live USB drive during reboot so firmware starts directly into your new 02_OS installation. First-boot setup will guide you through themes 01, 02, and 03.",
+            label="Tip: Remove your live USB drive during reboot so firmware starts directly into your new 02_OS installation. 02 Welcome will guide you through themes 01, 02, and 03.",
             xalign=0,
             wrap=True,
         )
         tip.add_css_class("info-box")
-        tip.set_max_width_chars(62)
+        tip.set_max_width_chars(64)
         outer.append(tip)
 
         btn_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
@@ -2427,9 +2755,13 @@ class CompletePage(Gtk.Box):
         btn_row.append(self._reboot_btn)
         outer.append(btn_row)
 
-        self.append(_scroll_clamp(outer, max_width=640))
+        self.append(_scroll_clamp(outer, max_width=700))
 
     def set_result(self, plan: InstallPlan, dry_run: bool) -> None:
+        self._chip_disk.set_label(f"Installed to {plan.target_disk}")
+        self._chip_user.set_label(f"Account: {plan.username}")
+        sec_text = "LUKS2 + Firewall Active" if plan.encrypt_luks else "Firewall & Security Active"
+        self._chip_sec.set_label(sec_text)
         if dry_run:
             self._title.set_label("Dry-Run Succeeded")
             self._summary.set_label(
@@ -2439,7 +2771,7 @@ class CompletePage(Gtk.Box):
             self._reboot_btn.set_sensitive(False)
             self._reboot_btn.set_tooltip_text("Disabled in dry-run simulation mode")
         else:
-            self._title.set_label("02_OS is Installed")
+            self._title.set_label("02_OS is Ready!")
             self._summary.set_label(
                 f"Installed cleanly onto {plan.target_disk} for account '{plan.username}'. "
                 "Restart now and remove your live USB drive."

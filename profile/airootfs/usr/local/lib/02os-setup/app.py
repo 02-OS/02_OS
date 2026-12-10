@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-only
-"""Main Adw.Application, window navigation, CLI flags, and pkexec IPC bridge for 02 Setup."""
+"""Main Adw.Application, Porcelain split-rail navigation, CLI flags, and pkexec IPC bridge for 02 Setup."""
 
 from __future__ import annotations
 
@@ -152,7 +152,7 @@ def launch_gui(start_page: str = "welcome", dry_run: bool = False) -> int:
         validate_plan,
     )
     from backend.redactor import SecretRedactor
-    from data import detect_local_timezone
+    from data import LOCALES, detect_local_timezone
     from pages import (
         AccountPage,
         CompletePage,
@@ -165,26 +165,28 @@ def launch_gui(start_page: str = "welcome", dry_run: bool = False) -> int:
         WelcomePage,
     )
     from theme import APP_CSS, esc
-    from widgets import StepIndicator
+    from widgets import VerticalStepRail
 
     WIZARD_STEPS: list[tuple[str, str]] = [
         ("language", "Language"),
         ("keyboard", "Keyboard"),
         ("timezone", "Timezone"),
-        ("disk", "Disk"),
+        ("disk", "Storage & Security"),
         ("account", "Account"),
         ("review", "Review"),
     ]
     WIZARD_ORDER = [k for k, _ in WIZARD_STEPS]
+    LOCALE_NAMES = {code: native for code, native, _eng in LOCALES}
 
     class SetupWindow(Adw.ApplicationWindow):
         def __init__(self, app: Adw.Application) -> None:
             super().__init__(application=app, title="02 Setup")
-            self.set_default_size(940, 720)
-            self.set_size_request(720, 560)
+            self.set_default_size(1020, 680)
+            self.set_size_request(860, 600)
             self.add_css_class("setup-window")
 
             self._dry_run = dry_run
+            self._dark_mode = False
             self._installing = False
             self._deep_probed = dry_run or (os.geteuid() == 0)
             self._plan = InstallPlan(timezone=detect_local_timezone())
@@ -198,44 +200,60 @@ def launch_gui(start_page: str = "welcome", dry_run: bool = False) -> int:
             self._toast_overlay = Adw.ToastOverlay()
             self.set_content(self._toast_overlay)
 
-            toolbar = Adw.ToolbarView()
-            self._toast_overlay.set_child(toolbar)
+            root_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL)
+            self._toast_overlay.set_child(root_box)
 
-            # Header bar with centered step indicator during guided wizard steps
+            # Left 244px persistent vertical step rail (slides in cleanly on guided wizard steps)
+            self._rail_revealer = Gtk.Revealer()
+            self._rail_revealer.set_transition_type(Gtk.RevealerTransitionType.SLIDE_RIGHT)
+            self._rail_revealer.set_transition_duration(200)
+            self._rail = VerticalStepRail(
+                WIZARD_STEPS,
+                on_select_step=self._go_to,
+                on_toggle_theme=self._toggle_theme,
+                allow_all_jumps=dry_run,
+            )
+            self._rail_revealer.set_child(self._rail)
+            root_box.append(self._rail_revealer)
+
+            # Right stage container (minimal headerbar + content stack + sticky footer)
+            self._stage_toolbar = Adw.ToolbarView()
+            self._stage_toolbar.set_hexpand(True)
+            self._stage_toolbar.set_vexpand(True)
+            self._stage_toolbar.add_css_class("setup-stage")
+            root_box.append(self._stage_toolbar)
+
             self._header = Adw.HeaderBar()
             self._header.add_css_class("setup-header")
-            self._title_lbl = Gtk.Label(label="02 Setup")
-            self._title_lbl.add_css_class("heading")
-            self._stepper = StepIndicator(WIZARD_STEPS)
-            self._header.set_title_widget(self._title_lbl)
-            toolbar.add_top_bar(self._header)
+            self._header.set_show_title(False)
+            self._stage_toolbar.add_top_bar(self._header)
 
-            # Stack holding all 9 pages
             self._stack = Gtk.Stack()
             self._stack.set_transition_type(Gtk.StackTransitionType.CROSSFADE)
             self._stack.set_transition_duration(180)
-            toolbar.set_content(self._stack)
+            self._stage_toolbar.set_content(self._stack)
 
             self._welcome_page = WelcomePage(
                 self._plan,
                 on_try=self._on_try_clicked,
                 on_install=lambda: self._go_to("language"),
                 on_locale_changed=self._on_welcome_locale_changed,
+                on_toggle_theme=self._toggle_theme,
             )
-            self._language_page = LanguagePage(self._plan, on_change=self._sync_footer)
-            self._keyboard_page = KeyboardPage(self._plan, on_change=self._sync_footer)
+            self._language_page = LanguagePage(self._plan, on_change=self._on_step_changed)
+            self._keyboard_page = KeyboardPage(self._plan, on_change=self._on_step_changed)
             self._timezone_page = TimezoneNetworkPage(
                 self._plan,
-                on_change=self._sync_footer,
+                on_change=self._on_step_changed,
                 on_refresh_network=self._refresh_network,
             )
             self._disk_page = DiskPage(
                 self._plan,
-                on_change=self._sync_footer,
+                on_change=self._on_step_changed,
                 on_refresh_disks=lambda: self._refresh_probe_async(deep=True),
                 on_preflight_resize=self._run_preflight_resize,
             )
-            self._account_page = AccountPage(self._plan, on_change=self._sync_footer)
+            self._account_page = AccountPage(self._plan, on_change=self._on_step_changed)
             self._review_page = ReviewPage(
                 self._plan,
                 on_confirm_changed=self._sync_footer,
@@ -259,27 +277,43 @@ def launch_gui(start_page: str = "welcome", dry_run: bool = False) -> int:
             self._stack.add_named(self._installing_page, "installing")
             self._stack.add_named(self._complete_page, "complete")
 
-            # Bottom navigation bar (visible on guided wizard steps)
+            # Sticky crisp bottom action footer
             self._footer = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
             self._footer.add_css_class("setup-footer")
-            self._back_btn = Gtk.Button(label="Back")
+            self._back_btn = Gtk.Button(label="← Back")
             self._back_btn.connect("clicked", self._on_back)
             self._footer_hint = Gtk.Label(label="", xalign=0.5)
             self._footer_hint.add_css_class("dim-meta")
             self._footer_hint.set_hexpand(True)
-            self._next_btn = Gtk.Button(label="Continue")
+            self._next_btn = Gtk.Button(label="Continue →")
             self._next_btn.add_css_class("accent-button")
             self._next_btn.connect("clicked", self._on_next)
             self._footer.append(self._back_btn)
             self._footer.append(self._footer_hint)
             self._footer.append(self._next_btn)
-            toolbar.add_bottom_bar(self._footer)
+            self._stage_toolbar.add_bottom_bar(self._footer)
 
             self._apply_probe(self._probe)
+            self._update_rail_summaries()
             self._go_to(start_page)
 
             if not dry_run:
                 self._refresh_probe_async()
+
+        def _toggle_theme(self) -> None:
+            self._dark_mode = not self._dark_mode
+            mgr = Adw.StyleManager.get_default()
+            if self._dark_mode:
+                mgr.set_color_scheme(Adw.ColorScheme.FORCE_DARK)
+                self.add_css_class("obsidian-dark")
+            else:
+                mgr.set_color_scheme(Adw.ColorScheme.FORCE_LIGHT)
+                self.remove_css_class("obsidian-dark")
+            self._rail.set_dark_mode(self._dark_mode)
+            self._welcome_page.set_dark_mode(self._dark_mode)
+            self._keyboard_page.set_dark_mode(self._dark_mode)
+            self._timezone_page.set_dark_mode(self._dark_mode)
+            self._disk_page.set_dark_mode(self._dark_mode)
 
         def _show_toast(self, message: str) -> None:
             toast = Adw.Toast.new(message)
@@ -293,14 +327,45 @@ def launch_gui(start_page: str = "welcome", dry_run: bool = False) -> int:
         def _on_welcome_locale_changed(self, code: str) -> None:
             self._plan.locale = code
             self._language_page.sync_from_plan()
+            self._update_rail_summaries()
+
+        def _on_step_changed(self) -> None:
+            self._update_rail_summaries()
+            self._sync_footer()
+
+        def _update_rail_summaries(self) -> None:
+            loc_name = LOCALE_NAMES.get(self._plan.locale, self._plan.locale)
+            self._rail.set_summary("language", loc_name)
+            kb = self._plan.keyboard_layout.upper() + (
+                f" · {self._plan.keyboard_variant}" if self._plan.keyboard_variant else ""
+            )
+            self._rail.set_summary("keyboard", kb)
+            self._rail.set_summary("timezone", self._plan.timezone)
+            mode_map = {
+                "dual_boot": "Dual-Boot",
+                "erase": "Erase Disk",
+                "replace": "Replace",
+                "manual": "Manual",
+            }
+            disk_sum = mode_map.get(self._plan.mode, self._plan.mode)
+            if self._plan.encrypt_luks:
+                disk_sum += " · LUKS2"
+            else:
+                disk_sum += f" · {self._plan.filesystem}"
+            self._rail.set_summary("disk", disk_sum)
+            self._rail.set_summary("account", f"@{self._plan.username}" if self._plan.username else "")
+            self._rail.set_summary("review", self._plan.target_disk or "")
 
         def _apply_probe(self, probe: HostProbe) -> None:
             self._probe = probe
             self._welcome_page.sync_probe(probe)
             self._timezone_page.sync_probe(probe)
             self._disk_page.sync_probe(probe)
+            net_txt = "Online" if probe.is_online else "Offline"
+            self._rail.set_system_status(f"{probe.firmware.upper()} · {net_txt}")
             if self._current_page == "review":
                 self._review_page.refresh(probe, verified_shrink=self._disk_page.verified_shrink_key)
+            self._update_rail_summaries()
             self._sync_footer()
 
         def _refresh_network(self) -> None:
@@ -313,6 +378,8 @@ def launch_gui(start_page: str = "welcome", dry_run: bool = False) -> int:
             self._welcome_page.sync_probe(self._probe)
             self._timezone_page.sync_probe(self._probe)
             self._disk_page.sync_probe(self._probe)
+            net_txt = "Online" if self._probe.is_online else "Offline"
+            self._rail.set_system_status(f"{self._probe.firmware.upper()} · {net_txt}")
             self._show_toast("Network status updated.")
 
         def _refresh_probe_async(self, deep: bool = False) -> None:
@@ -381,37 +448,41 @@ def launch_gui(start_page: str = "welcome", dry_run: bool = False) -> int:
 
             self._stack.set_visible_child_name(name)
             in_wizard = name in WIZARD_ORDER
+            self._rail_revealer.set_reveal_child(in_wizard)
             self._footer.set_visible(in_wizard)
             if in_wizard:
-                self._stepper.set_current(name)
-                self._header.set_title_widget(self._stepper)
+                self._stage_toolbar.remove_css_class("setup-stage-welcome")
+                self._stage_toolbar.add_css_class("setup-stage")
+                self._rail.set_current(name)
             else:
-                self._header.set_title_widget(self._title_lbl)
+                self._stage_toolbar.remove_css_class("setup-stage")
+                self._stage_toolbar.add_css_class("setup-stage-welcome")
+            self._update_rail_summaries()
             self._sync_footer()
 
         def _sync_footer(self) -> None:
             name = self._current_page
             if name not in WIZARD_ORDER:
                 return
-            self._back_btn.set_label("Welcome" if name == "language" else "Back")
+            self._back_btn.set_label("← Welcome" if name == "language" else "← Back")
             self._next_btn.remove_css_class("destructive-cta")
             self._next_btn.add_css_class("accent-button")
             self._footer_hint.set_label("")
 
             if name == "disk":
                 valid = self._disk_page.is_step_valid()
-                self._next_btn.set_label("Continue")
+                self._next_btn.set_label("Continue →")
                 self._next_btn.set_sensitive(valid)
                 if not valid:
                     self._footer_hint.set_label("Resolve the highlighted storage requirement to continue.")
             elif name == "account":
                 valid = self._account_page.is_step_valid()
-                self._next_btn.set_label("Review")
+                self._next_btn.set_label("Review →")
                 self._next_btn.set_sensitive(valid)
                 if not valid:
                     self._footer_hint.set_label("Complete username, hostname, and matching passwords.")
             elif name == "review":
-                self._next_btn.set_label("Run Dry-Run" if self._dry_run else "Install 02_OS")
+                self._next_btn.set_label("Start Dry-Run Simulation" if self._dry_run else "Install 02_OS")
                 if not self._dry_run and self._plan.mode in ("erase", "replace"):
                     self._next_btn.remove_css_class("accent-button")
                     self._next_btn.add_css_class("destructive-cta")
@@ -420,7 +491,7 @@ def launch_gui(start_page: str = "welcome", dry_run: bool = False) -> int:
                 if not ok:
                     self._footer_hint.set_label(self._review_page.blocking_hint())
             else:
-                self._next_btn.set_label("Continue")
+                self._next_btn.set_label("Continue →")
                 self._next_btn.set_sensitive(True)
 
         def _on_back(self, _btn) -> None:
@@ -461,8 +532,8 @@ def launch_gui(start_page: str = "welcome", dry_run: bool = False) -> int:
             steps = (
                 ("prepare", 12, "Simulating partition validation (no disks touched)...", "[dry-run] Validated target geometry & live-media exclusions."),
                 ("base", 35, "Generating archinstall 4.5 config.json & creds.json...", "[dry-run] Generating SHA-512 ($6$) user hash via openssl passwd -6 -stdin..."),
-                ("desktop", 62, "Checking GNOME + 02_OS plugin schema...", "[dry-run] Profile: Desktop -> GNOME (gdm, pipewire, bluetooth, nm, zram)."),
-                ("bootloader", 82, "Checking bootloader & timeout configuration...", f"[dry-run] Bootloader timeout set to {self._plan.resolved_bootloader_timeout()}s."),
+                ("desktop", 62, "Checking GNOME + 02_OS plugin schema...", "[dry-run] Profile: Desktop -> GNOME (gdm, pipewire, bluetooth, nm, ufw, zram)."),
+                ("bootloader", 82, "Checking bootloader & timeout configuration...", f"[dry-run] Bootloader timeout set to {self._plan.resolved_bootloader_timeout()}s (editor no)."),
                 ("verify", 96, "Running secret redaction self-check...", "[dry-run] Verified creds.json scrubbed and zero secrets present in config.json."),
             )
             try:
@@ -548,7 +619,7 @@ def launch_gui(start_page: str = "welcome", dry_run: bool = False) -> int:
 
         def do_startup(self) -> None:
             Adw.Application.do_startup(self)
-            Adw.StyleManager.get_default().set_color_scheme(Adw.ColorScheme.FORCE_DARK)
+            Adw.StyleManager.get_default().set_color_scheme(Adw.ColorScheme.FORCE_LIGHT)
             provider = Gtk.CssProvider()
             provider.load_from_string(APP_CSS)
             display = Gdk.Display.get_default()

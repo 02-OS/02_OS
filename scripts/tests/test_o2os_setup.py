@@ -1338,6 +1338,12 @@ class OOBETests(unittest.TestCase):
 
         self.assertEqual(oobe.VALID_THEMES, ("01", "02", "03"))
         self.assertEqual(oobe.BUTTON_LAYOUT_RIGHT, "appmenu:minimize,maximize,close")
+        self.assertEqual(oobe.EXT_SNAP_LAYOUTS, "02-snap-layout@02os")
+
+    def test_stock_gnome_welcome_tour_suppressed_in_dconf(self) -> None:
+        dconf_file = REPO_ROOT / "profile/airootfs/etc/dconf/db/local.d/00-02os"
+        text = dconf_file.read_text(encoding="utf-8")
+        self.assertIn("welcome-dialog-last-shown-version='99.0'", text)
 
     def test_setup_autostart_guard_and_launcher_bits(self) -> None:
         import app as setup_app
@@ -1413,7 +1419,14 @@ class StaticGtkAndPangoTests(unittest.TestCase):
         gi.require_version("Gtk", "4.0")
         from gi.repository import Gtk
 
-        for name, css_text in (("theme.APP_CSS", setup_theme.APP_CSS), ("oobe.OOBE_CSS", oobe.OOBE_CSS)):
+        for name, css_text in (
+            ("theme.PORCELAIN_CSS", setup_theme.PORCELAIN_CSS),
+            ("theme.OBSIDIAN_CSS", setup_theme.OBSIDIAN_CSS),
+            ("theme.APP_CSS", setup_theme.APP_CSS),
+            ("oobe.OOBE_PORCELAIN_CSS", oobe.OOBE_PORCELAIN_CSS),
+            ("oobe.OOBE_OBSIDIAN_CSS", oobe.OOBE_OBSIDIAN_CSS),
+            ("oobe.OOBE_CSS", oobe.OOBE_CSS),
+        ):
             errors: list[str] = []
             provider = Gtk.CssProvider()
             provider.connect(

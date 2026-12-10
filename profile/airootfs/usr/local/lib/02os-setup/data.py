@@ -221,39 +221,39 @@ FALLBACK_TIMEZONES: tuple[str, ...] = (
 # Rotating highlight cards displayed during installation (zero third-party OS brand names).
 INSTALL_SLIDES: tuple[dict[str, str], ...] = (
     {
-        "icon": "weather-clear-night-symbolic",
-        "eyebrow": "DESIGN",
-        "title": "Calm dark-slate canvas with cyan clarity",
-        "body": (
-            "02_OS pairs high-contrast Inter typography, subtle portal accents, and "
-            "silent zero-countdown startup so your desktop feels focused from the first frame."
-        ),
-    },
-    {
         "icon": "preferences-desktop-theme-symbolic",
-        "eyebrow": "APPEARANCE",
-        "title": "Switch between 01, 02, and 03 layouts anytime",
+        "eyebrow": "DESKTOP STYLES",
+        "title": "Three Desktop Styles (01, 02, 03)",
         "body": (
-            "Choose a fixed bottom dock (01), a floating auto-hide dock (02), or a full-height "
-            "left dock (03) inside 02 Appearance — with corner radius and button side updates live."
+            "Switch layouts live anytime in 02 Appearance — unified bottom taskbar (01), "
+            "translucent top bar with floating pill dock (02), or full-height left dock (03)."
         ),
     },
     {
         "icon": "view-grid-symbolic",
-        "eyebrow": "WINDOW FLOW",
-        "title": "Snap Layouts and Auto-Tiling built in",
+        "eyebrow": "WINDOW MASTERY",
+        "title": "Snap Layouts + Auto-Tiling",
         "body": (
-            "Drag any window to the top-center bar for instant Snap Layouts, press Super+Z for "
-            "the overlay, or toggle keyboard-driven Auto-Tiling anytime with Super+Y."
+            "Drag any window to the top-center trigger zone or press Super+Z for multi-zone "
+            "Snap Layouts, and toggle keyboard-driven Auto-Tiling anytime with Super+Y."
         ),
     },
     {
         "icon": "system-run-symbolic",
         "eyebrow": "LOCAL AGENT",
-        "title": "Private, local-first 02 runtime",
+        "title": "Local-First 02 Agent & Dashboard",
         "body": (
-            "The compact 02 top-bar pill keeps your local agent daemon one click away, "
-            "starting cleanly per user session without cloud lock-in."
+            "Private codebase indexing and a live local dashboard at 127.0.0.1:8732 — "
+            "one click from the compact 02 pill in your top bar with zero cloud lock-in."
+        ),
+    },
+    {
+        "icon": "security-high-symbolic",
+        "eyebrow": "SECURITY",
+        "title": "Hardened Out of the Box",
+        "body": (
+            "Default-deny firewall (ufw), hardened kernel sysctls, private 0700 home folders, "
+            "optional LUKS2 full-disk encryption, and zero telemetry from first boot."
         ),
     },
 )

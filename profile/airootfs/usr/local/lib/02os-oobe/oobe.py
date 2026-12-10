@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: GPL-3.0-only
-"""Self-contained first-boot onboarding (02 Welcome / OOBE) for installed 02_OS targets.
+"""Self-contained Porcelain & Luminous Cyan first-boot onboarding (02 Welcome / OOBE).
 
-Intentionally contains zero installer or root-privilege code so installed systems
-never need the live ISO setup package.
+Intentionally contains zero installation or privilege-elevation code so installed
+systems remain completely independent from live-media tooling.
 """
 
 from __future__ import annotations
@@ -36,34 +36,31 @@ SCHEMA_SHELL = "org.gnome.shell"
 SCHEMA_POP = "org.gnome.shell.extensions.pop-shell"
 SCHEMA_POWER = "org.gnome.settings-daemon.plugins.power"
 SCHEMA_SESSION = "org.gnome.desktop.session"
-EXT_SNAP_LAYOUTS = "02-snap-layouts@02os"
+EXT_SNAP_LAYOUTS = "02-snap-layout@02os"
 
 THEME_CARDS: dict[str, dict[str, object]] = {
     "01": {
         "code": "01",
-        "subtitle": "Fixed bottom dock · 48 px · Sharp corners",
-        "dock_pos": "BOTTOM",
-        "dock_float": False,
+        "subtitle": "Unified edge-to-edge bottom taskbar · Sharp corners",
+        "dock_pos": "TASKBAR",
     },
     "02": {
         "code": "02",
-        "subtitle": "Floating auto-hide dock · 56 px · Round corners",
-        "dock_pos": "BOTTOM",
-        "dock_float": True,
+        "subtitle": "Translucent top bar + floating pill dock · Round corners",
+        "dock_pos": "FLOAT",
     },
     "03": {
         "code": "03",
-        "subtitle": "Full-height left dock · 40 px · Balanced corners",
+        "subtitle": "Sleek top bar + full-height left dock rail · Balanced",
         "dock_pos": "LEFT",
-        "dock_float": False,
     },
 }
 
 SHORTCUTS: tuple[tuple[str, str, str], ...] = (
-    ("Super + Z", "Snap Layouts", "Open the zone layout picker for the focused window"),
-    ("Super + Y", "Auto-Tiling", "Toggle automatic keyboard-driven window tiling"),
+    ("Super + Z", "Snap Layouts", "Pick multi-zone layouts for the focused window"),
+    ("Super + Y", "Auto-Tiling", "Toggle keyboard-driven automatic tiling"),
     ("Super + G", "Floating Toggle", "Float or unfloat the focused window while tiling"),
-    ("Super + /", "Launcher & Search", "Launch apps, switch windows, and run quick actions"),
+    ("Super + /", "Launcher & Search", "Launch apps, switch windows, and run actions"),
 )
 
 INLINE_LOGO_SVG = """<svg xmlns="http://www.w3.org/2000/svg" viewBox="-340 -300 680 620" width="96" height="88">
@@ -84,165 +81,257 @@ INLINE_LOGO_SVG = """<svg xmlns="http://www.w3.org/2000/svg" viewBox="-340 -300 
 </svg>
 """
 
-OOBE_CSS = """
+OOBE_PORCELAIN_CSS = """
 .oobe-window {
-  background-color: #0b0f17;
-  background-image: radial-gradient(circle at 50% 0%, alpha(#0ea5e9, 0.16), transparent 60%);
-  color: #e2e8f0;
+  background-color: #F5F8FC;
+  background-image: radial-gradient(circle at 50% 0%, rgba(0, 180, 255, 0.12), transparent 56%);
+  color: #0F172A;
   font-family: "Inter", sans-serif;
 }
 
 .oobe-header {
   background-color: transparent;
   box-shadow: none;
+  min-height: 44px;
 }
 
 .oobe-footer {
-  background-color: alpha(#0f1520, 0.92);
-  border-top: 1px solid alpha(#ffffff, 0.08);
-  padding: 12px 24px;
-}
-
-.oobe-halo {
-  padding: 22px 28px;
-  border-radius: 30px;
-  background-image: radial-gradient(circle at 50% 50%, alpha(#38bdf8, 0.24), alpha(#0ea5e9, 0.04) 68%, transparent 100%);
-  border: 1px solid alpha(#38bdf8, 0.24);
+  background-color: #FFFFFF;
+  border-top: 1px solid rgba(15, 23, 42, 0.08);
+  padding: 13px 26px;
 }
 
 .oobe-hero {
-  font-size: 30px;
+  font-size: 32px;
   font-weight: 800;
-  letter-spacing: -0.02em;
-  color: #f8fafc;
+  letter-spacing: -0.025em;
+  color: #0B1220;
 }
 
 .oobe-title {
-  font-size: 22px;
+  font-size: 23px;
   font-weight: 700;
-  letter-spacing: -0.015em;
-  color: #f8fafc;
+  letter-spacing: -0.018em;
+  color: #0F172A;
 }
 
 .oobe-subtitle {
-  font-size: 13px;
-  color: alpha(#cbd5e1, 0.82);
+  font-size: 13.5px;
+  color: #475569;
+}
+
+.oobe-kicker {
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: 0.06em;
+  color: #0284C7;
 }
 
 .oobe-accent-btn {
-  background-image: linear-gradient(180deg, #0ea5e9, #0284c7);
-  color: #ffffff;
+  background-image: linear-gradient(135deg, #008CF8, #00C6FF);
+  color: #FFFFFF;
   font-weight: 700;
   border-radius: 10px;
-  padding: 8px 18px;
+  padding: 9px 20px;
+  border: none;
+  box-shadow: 0 4px 12px rgba(0, 140, 248, 0.28);
 }
 
 .oobe-accent-btn:hover {
-  background-image: linear-gradient(180deg, #38bdf8, #0ea5e9);
+  background-image: linear-gradient(135deg, #007CE0, #00B8F0);
+  box-shadow: 0 6px 16px rgba(0, 140, 248, 0.36);
+}
+
+.oobe-theme-toggle {
+  padding: 4px 10px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  background-color: #FFFFFF;
+  color: #475569;
+  border: 1px solid rgba(15, 23, 42, 0.10);
 }
 
 .oobe-preset-card {
-  padding: 12px;
-  border-radius: 14px;
-  border: 2px solid alpha(#94a3b8, 0.24);
-  background-color: alpha(#141c2b, 0.92);
-  transition: border-color 140ms ease, background-color 140ms ease;
+  padding: 14px;
+  border-radius: 16px;
+  border: 1.5px solid rgba(15, 23, 42, 0.09);
+  background-color: #FFFFFF;
+  box-shadow: 0 4px 14px rgba(15, 23, 42, 0.05), 0 1px 2px rgba(15, 23, 42, 0.04);
+  transition: border-color 140ms ease, background-color 140ms ease, box-shadow 140ms ease;
 }
 
 .oobe-preset-card:hover {
-  border-color: alpha(#38bdf8, 0.65);
+  border-color: rgba(0, 153, 250, 0.55);
 }
 
 .oobe-preset-card.selected {
-  border-color: #0ea5e9;
-  background-color: alpha(#0ea5e9, 0.14);
+  border: 2px solid #0099FA;
+  background-color: #F0F9FF;
+  box-shadow: 0 0 0 3px rgba(0, 153, 250, 0.14);
 }
 
 .oobe-screen {
-  min-width: 148px;
-  min-height: 88px;
-  border-radius: 8px;
-  background-image: linear-gradient(155deg, #161b26, #0d1118);
-  border: 1px solid alpha(#ffffff, 0.12);
+  min-width: 176px;
+  min-height: 106px;
+  border-radius: 10px;
+  background-image: linear-gradient(155deg, #1E2534, #0F131C);
+  border: 1px solid rgba(15, 23, 42, 0.14);
 }
 
 .oobe-topbar {
-  min-height: 9px;
-  background-color: alpha(#000000, 0.55);
-  border-bottom: 1px solid alpha(#ffffff, 0.08);
-  border-top-left-radius: 7px;
-  border-top-right-radius: 7px;
+  min-height: 12px;
+  padding: 0 6px;
+  background-color: rgba(10, 14, 22, 0.72);
+  border-bottom: 1px solid rgba(255, 255, 255, 0.09);
+  border-top-left-radius: 9px;
+  border-top-right-radius: 9px;
+}
+
+.oobe-topbar-pill {
+  font-size: 7px;
+  font-weight: 800;
+  color: #38BDF8;
 }
 
 .oobe-win {
-  background-color: #232a36;
-  border: 1px solid alpha(#38bdf8, 0.35);
-  margin: 7px 14px 5px 14px;
+  background-color: #262E3D;
+  border: 1px solid rgba(56, 189, 248, 0.35);
+  margin: 8px 16px 6px 16px;
 }
 
-.oobe-win-01 { border-radius: 2px; }
+.oobe-win-01 { border-radius: 3px; margin: 10px 14px 8px 14px; }
 .oobe-win-02 { border-radius: 8px; }
-.oobe-win-03 { border-radius: 5px; margin: 7px 10px 7px 6px; }
+.oobe-win-03 { border-radius: 6px; margin: 8px 10px 8px 6px; }
 
 .oobe-wintitle {
   min-height: 11px;
-  padding: 2px 4px;
-  background-color: alpha(#ffffff, 0.06);
+  padding: 2px 5px;
+  background-color: rgba(255, 255, 255, 0.07);
 }
 
 .oobe-dot {
   min-width: 5px;
   min-height: 5px;
   border-radius: 999px;
-  background-color: alpha(#e2e8f0, 0.55);
+  background-color: rgba(226, 232, 240, 0.58);
   margin: 0 1px;
 }
 
 .oobe-dot-close {
-  background-color: #38bdf8;
+  background-color: #38BDF8;
 }
 
-.oobe-dock-bottom {
-  min-height: 10px;
-  min-width: 82px;
-  border-radius: 4px;
-  background-color: alpha(#ffffff, 0.22);
-  margin-bottom: 2px;
+.oobe-taskbar-01 {
+  min-height: 14px;
+  padding: 2px 7px;
+  background-color: rgba(15, 20, 30, 0.92);
+  border-top: 1px solid rgba(255, 255, 255, 0.12);
+  border-bottom-left-radius: 9px;
+  border-bottom-right-radius: 9px;
+}
+
+.oobe-tb-app {
+  min-width: 7px;
+  min-height: 7px;
+  border-radius: 2px;
+  background-color: rgba(226, 232, 240, 0.55);
+}
+
+.oobe-tb-app-active {
+  background-color: #00B4FF;
+}
+
+.oobe-tb-tray {
+  min-width: 14px;
+  min-height: 5px;
+  border-radius: 999px;
+  background-color: rgba(148, 163, 184, 0.55);
 }
 
 .oobe-dock-float {
-  min-height: 11px;
-  min-width: 70px;
+  min-height: 13px;
+  padding: 2px 8px;
   border-radius: 999px;
-  background-color: alpha(#38bdf8, 0.35);
-  border: 1px solid alpha(#38bdf8, 0.55);
-  margin-bottom: 4px;
+  background-color: rgba(20, 26, 38, 0.88);
+  border: 1px solid rgba(56, 189, 248, 0.45);
+  margin-bottom: 5px;
 }
 
 .oobe-dock-left {
-  min-width: 11px;
-  background-color: alpha(#ffffff, 0.22);
-  border-bottom-left-radius: 7px;
+  min-width: 14px;
+  padding: 5px 3px;
+  background-color: rgba(15, 20, 30, 0.86);
+  border-right: 1px solid rgba(255, 255, 255, 0.10);
+  border-bottom-left-radius: 9px;
 }
 
 .oobe-code {
   font-size: 18px;
   font-weight: 800;
-  color: #f8fafc;
+  color: #0B1220;
 }
 
 .oobe-card-sub {
-  font-size: 11px;
-  color: alpha(#cbd5e1, 0.74);
+  font-size: 11.5px;
+  color: #475569;
 }
 
 .oobe-badge {
   font-size: 10px;
-  font-weight: 700;
+  font-weight: 800;
   padding: 2px 8px;
   border-radius: 999px;
-  background-color: alpha(#0ea5e9, 0.22);
-  color: #38bdf8;
+  background-image: linear-gradient(135deg, #008CF8, #00C6FF);
+  color: #FFFFFF;
+}
+
+.oobe-swatch-box {
+  padding: 4px;
+  border-radius: 12px;
+  background-color: #EDF3FA;
+  border: 1px solid rgba(15, 23, 42, 0.08);
+}
+
+.oobe-swatch-btn {
+  padding: 7px 14px;
+  border-radius: 9px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: #475569;
+  background-color: transparent;
+  border: none;
+}
+
+.oobe-swatch-btn.selected {
+  background-color: #FFFFFF;
+  color: #0284C7;
+  font-weight: 700;
+  box-shadow: 0 1px 4px rgba(15, 23, 42, 0.09);
+}
+
+.oobe-swatch-dot-dark {
+  min-width: 12px;
+  min-height: 12px;
+  border-radius: 999px;
+  background-color: #181C24;
+  border: 1px solid rgba(15, 23, 42, 0.25);
+}
+
+.oobe-swatch-dot-light {
+  min-width: 12px;
+  min-height: 12px;
+  border-radius: 999px;
+  background-color: #FFFFFF;
+  border: 1px solid rgba(15, 23, 42, 0.25);
+}
+
+.oobe-keycap-card {
+  padding: 12px 14px;
+  border-radius: 14px;
+  background-color: #FFFFFF;
+  border: 1px solid rgba(15, 23, 42, 0.08);
+  box-shadow: 0 2px 8px rgba(15, 23, 42, 0.04);
 }
 
 .oobe-keycap {
@@ -251,35 +340,28 @@ OOBE_CSS = """
   font-weight: 700;
   padding: 4px 10px;
   border-radius: 7px;
-  background-color: alpha(#38bdf8, 0.14);
-  color: #7dd3fc;
-  border: 1px solid alpha(#38bdf8, 0.32);
-}
-
-.oobe-pill-demo {
-  padding: 6px 14px;
-  border-radius: 999px;
-  background-color: alpha(#0b1220, 0.92);
-  border: 1px solid alpha(#38bdf8, 0.45);
-  color: #38bdf8;
-  font-weight: 800;
-  font-size: 13px;
+  background-color: #F0F9FF;
+  color: #0369A1;
+  border: 1px solid #BAE6FD;
+  box-shadow: 0 1px 0 #7DD3FC;
 }
 
 .oobe-surface {
   padding: 16px 18px;
-  border-radius: 14px;
-  background-color: alpha(#131b29, 0.92);
-  border: 1px solid alpha(#ffffff, 0.08);
+  border-radius: 16px;
+  background-color: #FFFFFF;
+  border: 1px solid rgba(15, 23, 42, 0.08);
+  box-shadow: 0 4px 14px rgba(15, 23, 42, 0.04), 0 1px 2px rgba(15, 23, 42, 0.03);
 }
 
-.oobe-ready-badge {
-  min-width: 78px;
-  min-height: 78px;
+.oobe-pill-demo {
+  padding: 5px 12px;
   border-radius: 999px;
-  background-image: linear-gradient(145deg, alpha(#0ea5e9, 0.28), alpha(#38bdf8, 0.12));
-  border: 2px solid #38bdf8;
-  color: #38bdf8;
+  background-color: #0F172A;
+  border: 1px solid rgba(0, 180, 255, 0.45);
+  color: #38BDF8;
+  font-weight: 800;
+  font-size: 12px;
 }
 
 .oobe-net-ok {
@@ -287,9 +369,9 @@ OOBE_CSS = """
   border-radius: 999px;
   font-size: 11px;
   font-weight: 700;
-  background-color: alpha(#10b981, 0.16);
-  color: #34d399;
-  border: 1px solid alpha(#10b981, 0.36);
+  background-color: #ECFDF5;
+  color: #047857;
+  border: 1px solid #A7F3D0;
 }
 
 .oobe-net-off {
@@ -297,11 +379,100 @@ OOBE_CSS = """
   border-radius: 999px;
   font-size: 11px;
   font-weight: 700;
-  background-color: alpha(#f59e0b, 0.16);
-  color: #fbbf24;
-  border: 1px solid alpha(#f59e0b, 0.36);
+  background-color: #FFFBEB;
+  color: #B45309;
+  border: 1px solid #FDE68A;
+}
+
+.oobe-info-pill {
+  padding: 4px 10px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 700;
+  background-color: #F0F9FF;
+  color: #0369A1;
+  border: 1px solid #BAE6FD;
 }
 """
+
+OOBE_OBSIDIAN_CSS = """
+.oobe-window.obsidian-dark {
+  background-color: #101318;
+  background-image: radial-gradient(circle at 50% 0%, rgba(0, 180, 255, 0.11), transparent 56%);
+  color: #F1F5F9;
+}
+
+.obsidian-dark .oobe-footer {
+  background-color: #141820;
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.obsidian-dark .oobe-hero,
+.obsidian-dark .oobe-title,
+.obsidian-dark .oobe-code {
+  color: #F8FAFC;
+}
+
+.obsidian-dark .oobe-subtitle,
+.obsidian-dark .oobe-card-sub {
+  color: #94A3B8;
+}
+
+.obsidian-dark .oobe-theme-toggle {
+  background-color: #1E2430;
+  color: #E2E8F0;
+  border-color: rgba(255, 255, 255, 0.12);
+}
+
+.obsidian-dark .oobe-preset-card,
+.obsidian-dark .oobe-keycap-card,
+.obsidian-dark .oobe-surface {
+  background-color: #181C24;
+  border-color: rgba(255, 255, 255, 0.09);
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.24);
+}
+
+.obsidian-dark .oobe-preset-card.selected {
+  background-color: rgba(0, 168, 255, 0.14);
+  border-color: #00B4FF;
+}
+
+.obsidian-dark .oobe-swatch-box {
+  background-color: #141820;
+  border-color: rgba(255, 255, 255, 0.09);
+}
+
+.obsidian-dark .oobe-swatch-btn {
+  color: #94A3B8;
+}
+
+.obsidian-dark .oobe-swatch-btn.selected {
+  background-color: #232A36;
+  color: #38BDF8;
+}
+
+.obsidian-dark .oobe-keycap,
+.obsidian-dark .oobe-info-pill {
+  background-color: rgba(0, 180, 255, 0.14);
+  color: #7DD3FC;
+  border-color: rgba(0, 180, 255, 0.34);
+  box-shadow: none;
+}
+
+.obsidian-dark .oobe-net-ok {
+  background-color: rgba(16, 185, 129, 0.18);
+  color: #6EE7B7;
+  border-color: rgba(16, 185, 129, 0.38);
+}
+
+.obsidian-dark .oobe-net-off {
+  background-color: rgba(245, 158, 11, 0.18);
+  color: #FDE68A;
+  border-color: rgba(245, 158, 11, 0.38);
+}
+"""
+
+OOBE_CSS = OOBE_PORCELAIN_CSS + "\n" + OOBE_OBSIDIAN_CSS
 
 
 def esc(text: str | None) -> str:
@@ -369,13 +540,15 @@ def write_done_marker(config_dir: Path | None = None) -> Path:
     return dest
 
 
-def _greeting_name() -> str:
+def _greeting_first_name() -> str:
     try:
         from gi.repository import GLib
 
         real = (GLib.get_real_name() or "").strip()
         if real and real.lower() != "unknown":
-            return real.split(",")[0].strip() or real
+            clean = real.split(",")[0].strip()
+            if clean:
+                return clean.split()[0]
     except Exception:
         pass
     try:
@@ -423,6 +596,29 @@ def _read_appearance_status() -> dict[str, object]:
         "keep_awake_ac": False,
         "keep_awake_battery": False,
     }
+
+
+def _query_firewall_status() -> tuple[bool, str]:
+    try:
+        if shutil.which("systemctl"):
+            res = subprocess.run(
+                ["systemctl", "is-active", "ufw.service"],
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=3,
+            )
+            if res.returncode == 0 and res.stdout.strip() == "active":
+                return True, "Active — blocking unsolicited incoming connections"
+    except (OSError, subprocess.SubprocessError):
+        pass
+    ufw_conf = Path("/etc/ufw/ufw.conf")
+    try:
+        if ufw_conf.is_file() and "ENABLED=yes" in ufw_conf.read_text(encoding="utf-8", errors="replace"):
+            return True, "Enabled — default deny incoming connections"
+    except OSError:
+        pass
+    return False, "Installed (default deny incoming when enabled)"
 
 
 def _query_wifi_status() -> tuple[bool, str]:
@@ -480,7 +676,16 @@ def launch_gui(config_dir: Path | None = None) -> int:
             return None
         return Gio.Settings.new_full(schema, None, None)
 
-    def make_logo(width: int = 88, height: int = 80) -> Gtk.Widget:
+    def animations_enabled() -> bool:
+        try:
+            s = Gtk.Settings.get_default()
+            if s is not None:
+                return bool(s.get_property("gtk-enable-animations"))
+        except Exception:
+            pass
+        return True
+
+    def make_logo(width: int = 96, height: int = 88) -> Gtk.Widget:
         tex = None
         try:
             if LOGO_PATH.is_file():
@@ -519,17 +724,176 @@ def launch_gui(config_dir: Path | None = None) -> int:
         area.set_draw_func(_draw)
         return area
 
+    class OobePortalEmblem(Gtk.Overlay):
+        """Borderless Cairo concentric cyan ripple rings behind 02 logo or completion check."""
+
+        def __init__(self, logo_size: int = 104, *, check_mode: bool = False) -> None:
+            super().__init__()
+            self._check_mode = check_mode
+            self._phase = 0.0
+            self._timer_id = 0
+            canvas = int(logo_size * 1.92)
+            self.set_halign(Gtk.Align.CENTER)
+            self.set_valign(Gtk.Align.CENTER)
+            self.set_size_request(canvas, canvas)
+
+            self._rings = Gtk.DrawingArea()
+            self._rings.set_content_width(canvas)
+            self._rings.set_content_height(canvas)
+            self._rings.set_draw_func(self._draw)
+            self.set_child(self._rings)
+
+            if not check_mode:
+                logo = make_logo(logo_size, int(logo_size * 0.91))
+                logo.set_halign(Gtk.Align.CENTER)
+                logo.set_valign(Gtk.Align.CENTER)
+                self.add_overlay(logo)
+
+            self.connect("map", self._on_map)
+            self.connect("unmap", self._on_unmap)
+
+        def _on_map(self, *_args) -> None:
+            if self._timer_id == 0 and animations_enabled():
+                self._timer_id = GLib.timeout_add(45, self._tick)
+
+        def _on_unmap(self, *_args) -> None:
+            if self._timer_id:
+                GLib.source_remove(self._timer_id)
+                self._timer_id = 0
+
+        def _tick(self) -> bool:
+            self._phase = (self._phase + 0.055) % math.tau
+            self._rings.queue_draw()
+            return True
+
+        def _draw(self, _area, cr, w: int, h: int) -> None:
+            import cairo
+
+            cx, cy = w / 2.0, h / 2.0
+            max_r = min(w, h) * 0.48
+            pulse = math.sin(self._phase) * 0.035
+
+            glow = cairo.RadialGradient(cx, cy, max_r * 0.12, cx, cy, max_r)
+            glow.add_color_stop_rgba(0.0, 0.0, 0.72, 1.0, 0.16 + pulse * 0.5)
+            glow.add_color_stop_rgba(0.55, 0.0, 0.60, 0.98, 0.07)
+            glow.add_color_stop_rgba(1.0, 0.0, 0.60, 0.98, 0.0)
+            cr.set_source(glow)
+            cr.arc(cx, cy, max_r, 0, math.tau)
+            cr.fill()
+
+            for frac, alpha, lw in (
+                (0.62 + pulse * 0.4, 0.24, 1.5),
+                (0.79 + pulse * 0.7, 0.14, 1.2),
+                (0.95 + pulse * 0.5, 0.07, 1.0),
+            ):
+                cr.set_source_rgba(0.0, 0.64, 0.99, max(0.0, alpha))
+                cr.set_line_width(lw)
+                cr.arc(cx, cy, max_r * frac, 0, math.tau)
+                cr.stroke()
+
+            if self._check_mode:
+                badge_r = max_r * 0.44
+                grad = cairo.LinearGradient(cx - badge_r, cy - badge_r, cx + badge_r, cy + badge_r)
+                grad.add_color_stop_rgb(0.0, 0.0, 0.549, 0.973)
+                grad.add_color_stop_rgb(1.0, 0.0, 0.776, 1.0)
+                cr.set_source(grad)
+                cr.arc(cx, cy, badge_r, 0, math.tau)
+                cr.fill()
+
+                cr.set_source_rgb(1.0, 1.0, 1.0)
+                cr.set_line_width(max(3.6, badge_r * 0.15))
+                cr.set_line_cap(cairo.LINE_CAP_ROUND)
+                cr.set_line_join(cairo.LINE_JOIN_ROUND)
+                cr.move_to(cx - badge_r * 0.36, cy + badge_r * 0.02)
+                cr.line_to(cx - badge_r * 0.08, cy + badge_r * 0.30)
+                cr.line_to(cx + badge_r * 0.38, cy - badge_r * 0.24)
+                cr.stroke()
+
+    class SnapGridPreviewWidget(Gtk.DrawingArea):
+        """Clean Cairo 6-zone Snap Layouts illustration."""
+
+        # Each layout is a list of normalized (x, y, w, h) rectangles inside 0..1
+        _LAYOUTS: tuple[tuple[tuple[float, float, float, float], ...], ...] = (
+            ((0.0, 0.0, 0.48, 1.0), (0.52, 0.0, 0.48, 1.0)),
+            ((0.0, 0.0, 0.64, 1.0), (0.68, 0.0, 0.32, 1.0)),
+            ((0.0, 0.0, 0.31, 1.0), (0.345, 0.0, 0.31, 1.0), (0.69, 0.0, 0.31, 1.0)),
+            ((0.0, 0.0, 0.52, 1.0), (0.56, 0.0, 0.44, 0.47), (0.56, 0.53, 0.44, 0.47)),
+            ((0.0, 0.0, 0.48, 0.47), (0.52, 0.0, 0.48, 0.47), (0.0, 0.53, 0.48, 0.47), (0.52, 0.53, 0.48, 0.47)),
+            ((0.0, 0.0, 0.23, 1.0), (0.26, 0.0, 0.48, 1.0), (0.77, 0.0, 0.23, 1.0)),
+        )
+
+        def __init__(self) -> None:
+            super().__init__()
+            self._dark = False
+            self.set_content_height(104)
+            self.set_hexpand(True)
+            self.set_draw_func(self._draw)
+
+        def set_dark_mode(self, dark: bool) -> None:
+            self._dark = dark
+            self.queue_draw()
+
+        @staticmethod
+        def _rrect(cr, x: float, y: float, w: float, h: float, r: float) -> None:
+            r = min(r, w / 2.0, h / 2.0)
+            cr.new_sub_path()
+            cr.arc(x + w - r, y + r, r, -math.pi / 2, 0)
+            cr.arc(x + w - r, y + h - r, r, 0, math.pi / 2)
+            cr.arc(x + r, y + h - r, r, math.pi / 2, math.pi)
+            cr.arc(x + r, y + r, r, math.pi, 3 * math.pi / 2)
+            cr.close_path()
+
+        def _draw(self, _area, cr, width: int, height: int) -> None:
+            if width < 100 or height < 40:
+                return
+            self._rrect(cr, 1, 1, width - 2, height - 2, 14)
+            cr.set_source_rgb(0.094, 0.110, 0.141) if self._dark else cr.set_source_rgb(0.933, 0.957, 0.984)
+            cr.fill_preserve()
+            cr.set_source_rgba(1.0, 1.0, 1.0, 0.09) if self._dark else cr.set_source_rgba(0.06, 0.09, 0.16, 0.08)
+            cr.set_line_width(1.0)
+            cr.stroke()
+
+            pad = 14.0
+            gap = 10.0
+            count = len(self._LAYOUTS)
+            cell_w = (width - pad * 2 - gap * (count - 1)) / count
+            cell_h = height - pad * 2
+
+            for idx, zones in enumerate(self._LAYOUTS):
+                cx = pad + idx * (cell_w + gap)
+                cy = pad
+                self._rrect(cr, cx, cy, cell_w, cell_h, 8)
+                cr.set_source_rgb(0.125, 0.149, 0.196) if self._dark else cr.set_source_rgb(1.0, 1.0, 1.0)
+                cr.fill_preserve()
+                cr.set_source_rgba(0.0, 0.60, 0.98, 0.35 if idx == 0 else 0.14)
+                cr.set_line_width(1.4 if idx == 0 else 1.0)
+                cr.stroke()
+
+                inner_pad = 6.0
+                ix, iy = cx + inner_pad, cy + inner_pad
+                iw, ih = cell_w - inner_pad * 2, cell_h - inner_pad * 2
+                for z_idx, (zx, zy, zw, zh) in enumerate(zones):
+                    self._rrect(cr, ix + zx * iw, iy + zy * ih, zw * iw, zh * ih, 4)
+                    if idx == 0 and z_idx == 0:
+                        cr.set_source_rgba(0.0, 0.60, 0.98, 0.85)
+                    elif self._dark:
+                        cr.set_source_rgba(0.58, 0.64, 0.72, 0.30)
+                    else:
+                        cr.set_source_rgba(0.0, 0.58, 0.96, 0.16)
+                    cr.fill()
+
     class WelcomeWindow(Adw.ApplicationWindow):
         TOTAL_PAGES = 5
 
         def __init__(self, app: Adw.Application) -> None:
             super().__init__(application=app, title="Welcome to 02_OS")
-            self.set_default_size(760, 620)
-            self.set_size_request(560, 480)
+            self.set_default_size(880, 620)
+            self.set_size_request(700, 520)
             self.add_css_class("oobe-window")
 
             self._config_dir = config_dir
             self._syncing = True
+            self._ui_dark = False
             self._s_iface = open_schema(SCHEMA_INTERFACE)
             self._s_wm = open_schema(SCHEMA_WM_PREFS)
             self._s_mutter = open_schema(SCHEMA_MUTTER)
@@ -549,6 +913,7 @@ def launch_gui(config_dir: Path | None = None) -> int:
             self._theme_buttons: dict[str, Gtk.Button] = {}
             self._theme_badges: dict[str, Gtk.Label] = {}
             self._card_titlebars: dict[str, Gtk.Box] = {}
+            self._snap_preview: SnapGridPreviewWidget | None = None
 
             self._toast_overlay = Adw.ToastOverlay()
             self.set_content(self._toast_overlay)
@@ -558,7 +923,16 @@ def launch_gui(config_dir: Path | None = None) -> int:
 
             header = Adw.HeaderBar()
             header.add_css_class("oobe-header")
-            self._skip_btn = Gtk.Button(label="Skip Setup")
+            header.set_show_title(False)
+
+            self._ui_mode_btn = Gtk.Button(icon_name="weather-clear-night-symbolic")
+            self._ui_mode_btn.add_css_class("flat")
+            self._ui_mode_btn.add_css_class("oobe-theme-toggle")
+            self._ui_mode_btn.set_tooltip_text("Toggle Porcelain Light / Obsidian Dark")
+            self._ui_mode_btn.connect("clicked", lambda _b: self._toggle_ui_surface())
+            header.pack_start(self._ui_mode_btn)
+
+            self._skip_btn = Gtk.Button(label="Skip")
             self._skip_btn.add_css_class("flat")
             self._skip_btn.connect("clicked", lambda _b: self._finish(open_appearance=False))
             header.pack_end(self._skip_btn)
@@ -575,21 +949,21 @@ def launch_gui(config_dir: Path | None = None) -> int:
             self._carousel.append(self._build_step_welcome())
             self._carousel.append(self._build_step_theme())
             self._carousel.append(self._build_step_layouts())
-            self._carousel.append(self._build_step_network_power())
+            self._carousel.append(self._build_step_privacy_network())
             self._carousel.append(self._build_step_ready())
 
             # Bottom navigation bar with carousel indicator dots
             footer = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
             footer.add_css_class("oobe-footer")
 
-            self._back_btn = Gtk.Button(label="Back")
+            self._back_btn = Gtk.Button(label="← Back")
             self._back_btn.connect("clicked", self._on_back)
 
             dots = Adw.CarouselIndicatorDots(carousel=self._carousel)
             dots.set_hexpand(True)
             dots.set_halign(Gtk.Align.CENTER)
 
-            self._next_btn = Gtk.Button(label="Get Started")
+            self._next_btn = Gtk.Button(label="Get Started →")
             self._next_btn.add_css_class("oobe-accent-btn")
             self._next_btn.connect("clicked", self._on_next)
 
@@ -599,16 +973,31 @@ def launch_gui(config_dir: Path | None = None) -> int:
             toolbar.add_bottom_bar(footer)
 
             self._sync_theme_cards()
+            self._sync_style_swatches()
             self._refresh_wifi()
             self._syncing = False
             self._on_page_changed(self._carousel, 0)
 
-        def _wrap_page(self, child: Gtk.Widget, max_width: int = 640) -> Gtk.ScrolledWindow:
-            clamp = Adw.Clamp(maximum_size=max_width, tightening_threshold=460)
-            clamp.set_margin_top(16)
+        def _toggle_ui_surface(self) -> None:
+            self._ui_dark = not self._ui_dark
+            mgr = Adw.StyleManager.get_default()
+            if self._ui_dark:
+                mgr.set_color_scheme(Adw.ColorScheme.FORCE_DARK)
+                self.add_css_class("obsidian-dark")
+                self._ui_mode_btn.set_icon_name("weather-clear-symbolic")
+            else:
+                mgr.set_color_scheme(Adw.ColorScheme.FORCE_LIGHT)
+                self.remove_css_class("obsidian-dark")
+                self._ui_mode_btn.set_icon_name("weather-clear-night-symbolic")
+            if self._snap_preview is not None:
+                self._snap_preview.set_dark_mode(self._ui_dark)
+
+        def _wrap_page(self, child: Gtk.Widget, max_width: int = 740) -> Gtk.ScrolledWindow:
+            clamp = Adw.Clamp(maximum_size=max_width, tightening_threshold=520)
+            clamp.set_margin_top(12)
             clamp.set_margin_bottom(22)
-            clamp.set_margin_start(22)
-            clamp.set_margin_end(22)
+            clamp.set_margin_start(28)
+            clamp.set_margin_end(28)
             clamp.set_child(child)
             sc = Gtk.ScrolledWindow()
             sc.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
@@ -622,54 +1011,56 @@ def launch_gui(config_dir: Path | None = None) -> int:
             t.set_timeout(2)
             self._toast_overlay.add_toast(t)
 
-        # Step 1: Welcome to 02_OS
+        # Step 1: Welcome Hero
         def _build_step_welcome(self) -> Gtk.Widget:
-            col = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=18)
+            col = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=16)
             col.set_halign(Gtk.Align.CENTER)
             col.set_valign(Gtk.Align.CENTER)
             col.set_vexpand(True)
 
-            halo = Gtk.Box()
-            halo.set_halign(Gtk.Align.CENTER)
-            halo.add_css_class("oobe-halo")
-            halo.append(make_logo(98, 88))
-            col.append(halo)
+            emblem = OobePortalEmblem(logo_size=104)
+            col.append(emblem)
 
-            who = _greeting_name()
-            h1 = Gtk.Label(label=f"Welcome to 02_OS, {who}")
+            who = _greeting_first_name()
+            h1 = Gtk.Label(label=f"Welcome, {who}")
             h1.add_css_class("oobe-hero")
             h1.set_wrap(True)
             h1.set_justify(Gtk.Justification.CENTER)
             col.append(h1)
 
             sub = Gtk.Label(
-                label="Take a quick minute to pick your desktop layout, window flow, and power defaults. Every step is optional and can be changed anytime.",
+                label="Take a minute to choose your desktop layout, window flow, and privacy overview. Everything can be adjusted anytime in 02 Appearance.",
                 wrap=True,
                 justify=Gtk.Justification.CENTER,
             )
-            sub.set_max_width_chars(52)
+            sub.set_max_width_chars(56)
             sub.add_css_class("oobe-subtitle")
             col.append(sub)
 
-            return self._wrap_page(col, max_width=580)
+            return self._wrap_page(col, max_width=640)
 
-        # Step 2: Choose Your Theme (01, 02, 03)
+        # Step 2: Choose Your Theme (01, 02, 03) + Color Style + Window Buttons
         def _build_step_theme(self) -> Gtk.Widget:
             col = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=16)
             col.set_valign(Gtk.Align.CENTER)
 
+            head = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=3)
+            k = Gtk.Label(label="STEP 1 OF 4 · APPEARANCE", xalign=0)
+            k.add_css_class("oobe-kicker")
             t = Gtk.Label(label="Choose Your Theme", xalign=0)
             t.add_css_class("oobe-title")
             s = Gtk.Label(
-                label="Select layout 01, 02, or 03. Changes apply immediately via 02 Appearance.",
+                label="Pick layout 01, 02, or 03 — your live desktop updates immediately behind this window.",
                 xalign=0,
                 wrap=True,
             )
             s.add_css_class("oobe-subtitle")
-            col.append(t)
-            col.append(s)
+            head.append(k)
+            head.append(t)
+            head.append(s)
+            col.append(head)
 
-            cards_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
+            cards_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=14)
             cards_row.set_homogeneous(True)
             for code in VALID_THEMES:
                 card = self._build_theme_card(code)
@@ -677,45 +1068,99 @@ def launch_gui(config_dir: Path | None = None) -> int:
                 cards_row.append(card)
             col.append(cards_row)
 
-            grp = Adw.PreferencesGroup(title=esc("Style & Window Controls"))
-            self._scheme_row = Adw.ComboRow(
-                title=esc("Color scheme"),
-                subtitle=esc("Switch between dark slate and light surfaces"),
-            )
-            self._scheme_row.set_model(Gtk.StringList.new(["Dark (Default)", "Light"]))
-            self._scheme_row.set_selected(0 if self._is_dark else 1)
-            self._scheme_row.connect("notify::selected", self._on_scheme_changed)
-            grp.add(self._scheme_row)
+            # Swatch controls card: Desktop Color Style + Window Buttons Right/Left
+            ctrl_card = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=16)
+            ctrl_card.add_css_class("oobe-surface")
+            ctrl_card.set_homogeneous(True)
 
-            self._btn_side_row = Adw.ComboRow(
-                title=esc("Window buttons position"),
-                subtitle=esc("Minimize, maximize, and close buttons (Right by default)"),
-            )
-            self._btn_side_row.set_model(Gtk.StringList.new(["Right (Default)", "Left"]))
-            self._btn_side_row.set_selected(0 if self._button_side == "right" else 1)
-            self._btn_side_row.connect("notify::selected", self._on_button_side_changed)
-            grp.add(self._btn_side_row)
-            col.append(grp)
+            # Desktop Color Scheme swatches
+            scheme_col = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+            sc_lbl = Gtk.Label(label="Desktop Color Style", xalign=0)
+            sc_lbl.add_css_class("heading")
+            sc_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
+            sc_box.add_css_class("oobe-swatch-box")
+            sc_box.set_homogeneous(True)
 
-            return self._wrap_page(col, max_width=660)
+            self._dark_swatch_btn = self._make_swatch_button("Dark", "oobe-swatch-dot-dark", lambda: self._set_desktop_scheme(True))
+            self._light_swatch_btn = self._make_swatch_button("Light", "oobe-swatch-dot-light", lambda: self._set_desktop_scheme(False))
+            sc_box.append(self._dark_swatch_btn)
+            sc_box.append(self._light_swatch_btn)
+            scheme_col.append(sc_lbl)
+            scheme_col.append(sc_box)
+
+            # Window Buttons segmented control
+            btn_col = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+            bt_lbl = Gtk.Label(label="Window Buttons", xalign=0)
+            bt_lbl.add_css_class("heading")
+            bt_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
+            bt_box.add_css_class("oobe-swatch-box")
+            bt_box.set_homogeneous(True)
+
+            self._btn_right_seg = Gtk.Button(label="Right (Default)")
+            self._btn_right_seg.add_css_class("flat")
+            self._btn_right_seg.add_css_class("oobe-swatch-btn")
+            self._btn_right_seg.connect("clicked", lambda _b: self._set_button_side("right"))
+
+            self._btn_left_seg = Gtk.Button(label="Left")
+            self._btn_left_seg.add_css_class("flat")
+            self._btn_left_seg.add_css_class("oobe-swatch-btn")
+            self._btn_left_seg.connect("clicked", lambda _b: self._set_button_side("left"))
+
+            bt_box.append(self._btn_right_seg)
+            bt_box.append(self._btn_left_seg)
+            btn_col.append(bt_lbl)
+            btn_col.append(bt_box)
+
+            ctrl_card.append(scheme_col)
+            ctrl_card.append(btn_col)
+            col.append(ctrl_card)
+
+            return self._wrap_page(col, max_width=760)
+
+        @staticmethod
+        def _make_swatch_button(label: str, dot_css: str, on_click) -> Gtk.Button:
+            btn = Gtk.Button()
+            btn.add_css_class("flat")
+            btn.add_css_class("oobe-swatch-btn")
+            btn.connect("clicked", lambda _b: on_click())
+            row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+            row.set_halign(Gtk.Align.CENTER)
+            dot = Gtk.Box()
+            dot.add_css_class(dot_css)
+            dot.set_valign(Gtk.Align.CENTER)
+            row.append(dot)
+            row.append(Gtk.Label(label=label))
+            btn.set_child(row)
+            return btn
 
         def _build_theme_card(self, code: str) -> Gtk.Button:
             meta = THEME_CARDS[code]
+            dock_pos = str(meta["dock_pos"])
             btn = Gtk.Button()
             btn.add_css_class("flat")
             btn.add_css_class("oobe-preset-card")
             btn.connect("clicked", lambda _b, c=code: self._on_select_theme(c))
 
-            col = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+            col = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=9)
             btn.set_child(col)
 
             screen = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
             screen.add_css_class("oobe-screen")
-            topbar = Gtk.Box()
-            topbar.add_css_class("oobe-topbar")
-            screen.append(topbar)
 
-            is_left = meta["dock_pos"] == "LEFT"
+            # 01 uses a unified bottom taskbar with NO top bar; 02 & 03 show sleek translucent top bar!
+            if dock_pos != "TASKBAR":
+                topbar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
+                topbar.add_css_class("oobe-topbar")
+                sp = Gtk.Box()
+                sp.set_hexpand(True)
+                pill = Gtk.Label(label="02 •")
+                pill.add_css_class("oobe-topbar-pill")
+                pill.set_valign(Gtk.Align.CENTER)
+                topbar.append(sp)
+                topbar.append(pill)
+                screen.append(topbar)
+
+            is_left = dock_pos == "LEFT"
             body = Gtk.Box(
                 orientation=Gtk.Orientation.HORIZONTAL if is_left else Gtk.Orientation.VERTICAL
             )
@@ -723,8 +1168,14 @@ def launch_gui(config_dir: Path | None = None) -> int:
             screen.append(body)
 
             if is_left:
-                ldock = Gtk.Box()
+                ldock = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
                 ldock.add_css_class("oobe-dock-left")
+                for i in range(4):
+                    a = Gtk.Box()
+                    a.add_css_class("oobe-tb-app")
+                    if i == 0:
+                        a.add_css_class("oobe-tb-app-active")
+                    ldock.append(a)
                 body.append(ldock)
 
             win = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
@@ -738,11 +1189,39 @@ def launch_gui(config_dir: Path | None = None) -> int:
             win.append(tbar)
             body.append(win)
 
-            if not is_left:
-                bdock = Gtk.Box()
-                bdock.set_halign(Gtk.Align.CENTER)
-                bdock.add_css_class("oobe-dock-float" if meta["dock_float"] else "oobe-dock-bottom")
-                body.append(bdock)
+            if dock_pos == "TASKBAR":
+                tbar_bot = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
+                tbar_bot.add_css_class("oobe-taskbar-01")
+                left_sp = Gtk.Box()
+                left_sp.set_hexpand(True)
+                tbar_bot.append(left_sp)
+                for i in range(4):
+                    a = Gtk.Box()
+                    a.add_css_class("oobe-tb-app")
+                    if i == 1:
+                        a.add_css_class("oobe-tb-app-active")
+                    a.set_valign(Gtk.Align.CENTER)
+                    tbar_bot.append(a)
+                right_sp = Gtk.Box()
+                right_sp.set_hexpand(True)
+                tbar_bot.append(right_sp)
+                tray = Gtk.Box()
+                tray.add_css_class("oobe-tb-tray")
+                tray.set_valign(Gtk.Align.CENTER)
+                tbar_bot.append(tray)
+                body.append(tbar_bot)
+            elif dock_pos == "FLOAT":
+                fdock = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=5)
+                fdock.set_halign(Gtk.Align.CENTER)
+                fdock.add_css_class("oobe-dock-float")
+                for i in range(4):
+                    a = Gtk.Box()
+                    a.add_css_class("oobe-tb-app")
+                    if i == 1:
+                        a.add_css_class("oobe-tb-app-active")
+                    a.set_valign(Gtk.Align.CENTER)
+                    fdock.append(a)
+                body.append(fdock)
 
             col.append(screen)
 
@@ -789,48 +1268,67 @@ def launch_gui(config_dir: Path | None = None) -> int:
                     d.set_valign(Gtk.Align.CENTER)
                     tbar.append(d)
 
+        def _sync_style_swatches(self) -> None:
+            if self._is_dark:
+                self._dark_swatch_btn.add_css_class("selected")
+                self._light_swatch_btn.remove_css_class("selected")
+            else:
+                self._light_swatch_btn.add_css_class("selected")
+                self._dark_swatch_btn.remove_css_class("selected")
+
+            if self._button_side == "right":
+                self._btn_right_seg.add_css_class("selected")
+                self._btn_left_seg.remove_css_class("selected")
+            else:
+                self._btn_left_seg.add_css_class("selected")
+                self._btn_right_seg.remove_css_class("selected")
+
         def _on_select_theme(self, code: str) -> None:
             self._active_theme = code
             self._sync_theme_cards()
             _run_appearance_cli("--apply", code, "--button-side", self._button_side)
             self._toast(f"Applied theme {code}.")
 
-        def _on_scheme_changed(self, row: Adw.ComboRow, _pspec) -> None:
-            if self._syncing:
-                return
-            dark = row.get_selected() == 0
+        def _set_desktop_scheme(self, dark: bool) -> None:
             self._is_dark = dark
+            self._sync_style_swatches()
             if self._s_iface is not None:
                 self._s_iface.set_string("color-scheme", "prefer-dark" if dark else "default")
                 self._s_iface.set_string("gtk-theme", "adw-gtk3-dark" if dark else "adw-gtk3")
-            self._toast("Switched to dark theme." if dark else "Switched to light theme.")
+            self._toast("Switched desktop to dark style." if dark else "Switched desktop to light style.")
 
-        def _on_button_side_changed(self, row: Adw.ComboRow, _pspec) -> None:
-            if self._syncing:
-                return
-            side = "right" if row.get_selected() == 0 else "left"
+        def _set_button_side(self, side: str) -> None:
             self._button_side = side
             self._sync_theme_cards()
+            self._sync_style_swatches()
             if not _run_appearance_cli("--buttons", side) and self._s_wm is not None:
                 layout = BUTTON_LAYOUT_RIGHT if side == "right" else BUTTON_LAYOUT_LEFT
                 self._s_wm.set_string("button-layout", layout)
             self._toast(f"Window buttons moved to the {side}.")
 
-        # Step 3: Window Layouts
+        # Step 3: Window Mastery (Snap Layouts & Auto-Tiling)
         def _build_step_layouts(self) -> Gtk.Widget:
-            col = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=16)
+            col = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14)
             col.set_valign(Gtk.Align.CENTER)
 
-            t = Gtk.Label(label="Window Layouts", xalign=0)
+            head = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=3)
+            k = Gtk.Label(label="STEP 2 OF 4 · WINDOW MASTERY", xalign=0)
+            k.add_css_class("oobe-kicker")
+            t = Gtk.Label(label="Snap Layouts & Auto-Tiling", xalign=0)
             t.add_css_class("oobe-title")
             s = Gtk.Label(
-                label="Arrange windows by dragging to the top-center bar or tiling automatically with the keyboard.",
+                label="Drag windows to the top-center trigger zone for 6 multi-zone Snap Layouts, or tile automatically with the keyboard.",
                 xalign=0,
                 wrap=True,
             )
             s.add_css_class("oobe-subtitle")
-            col.append(t)
-            col.append(s)
+            head.append(k)
+            head.append(t)
+            head.append(s)
+            col.append(head)
+
+            self._snap_preview = SnapGridPreviewWidget()
+            col.append(self._snap_preview)
 
             snap_active = True
             if self._s_shell is not None:
@@ -844,10 +1342,10 @@ def launch_gui(config_dir: Path | None = None) -> int:
             if self._s_pop is not None:
                 tile_active = self._s_pop.get_boolean("tile-by-default")
 
-            toggles = Adw.PreferencesGroup(title=esc("Quick Toggles"))
+            toggles = Adw.PreferencesGroup()
             self._snap_row = Adw.SwitchRow(
-                title=esc("Snap Layouts"),
-                subtitle=esc("Drag a window to the top-center bar to snap it into multi-zone layouts"),
+                title=esc("Snap Layouts & Edge Snapping"),
+                subtitle=esc("Enable multi-zone top-edge snap picker (02-snap-layout@02os) and edge tiling"),
                 active=snap_active,
             )
             self._snap_row.connect("notify::active", self._on_snap_toggled)
@@ -862,18 +1360,29 @@ def launch_gui(config_dir: Path | None = None) -> int:
             toggles.add(self._tile_row)
             col.append(toggles)
 
-            keys_grp = Adw.PreferencesGroup(title=esc("Essential Shortcuts"))
-            for combo, label, desc in SHORTCUTS:
-                row = Adw.ActionRow(title=esc(label), subtitle=esc(desc))
-                row.set_activatable(False)
+            # 2x2 physical keycap cards
+            key_grid = Gtk.Grid(column_spacing=10, row_spacing=10)
+            key_grid.set_column_homogeneous(True)
+            for idx, (combo, label, desc) in enumerate(SHORTCUTS):
+                card = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+                card.add_css_class("oobe-keycap-card")
+                txt = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+                txt.set_hexpand(True)
+                lt = Gtk.Label(label=label, xalign=0)
+                lt.add_css_class("heading")
+                ld = Gtk.Label(label=desc, xalign=0, wrap=True)
+                ld.add_css_class("oobe-card-sub")
+                txt.append(lt)
+                txt.append(ld)
                 cap = Gtk.Label(label=combo)
                 cap.add_css_class("oobe-keycap")
                 cap.set_valign(Gtk.Align.CENTER)
-                row.add_suffix(cap)
-                keys_grp.add(row)
-            col.append(keys_grp)
+                card.append(txt)
+                card.append(cap)
+                key_grid.attach(card, idx % 2, idx // 2, 1, 1)
+            col.append(key_grid)
 
-            return self._wrap_page(col, max_width=640)
+            return self._wrap_page(col, max_width=760)
 
         def _on_snap_toggled(self, row: Adw.SwitchRow, _pspec) -> None:
             if self._syncing:
@@ -896,27 +1405,62 @@ def launch_gui(config_dir: Path | None = None) -> int:
             if self._s_pop is not None:
                 self._s_pop.set_boolean("tile-by-default", row.get_active())
 
-        # Step 4: Network & Power
-        def _build_step_network_power(self) -> Gtk.Widget:
-            col = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=16)
+        # Step 4: Private & Protected by Default (Security + Local Agent + Wi-Fi + Power)
+        def _build_step_privacy_network(self) -> Gtk.Widget:
+            col = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=15)
             col.set_valign(Gtk.Align.CENTER)
 
-            t = Gtk.Label(label="Network & Power", xalign=0)
+            head = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=3)
+            k = Gtk.Label(label="STEP 3 OF 4 · PRIVACY & CONNECTIVITY", xalign=0)
+            k.add_css_class("oobe-kicker")
+            t = Gtk.Label(label="Private & Protected by Default", xalign=0)
             t.add_css_class("oobe-title")
             s = Gtk.Label(
-                label="Check your Wi-Fi connection and decide whether this machine should stay awake while idle.",
+                label="02_OS keeps your firewall active, runs your local 02 agent strictly on-device, and sends zero telemetry.",
                 xalign=0,
                 wrap=True,
             )
             s.add_css_class("oobe-subtitle")
-            col.append(t)
-            col.append(s)
+            head.append(k)
+            head.append(t)
+            head.append(s)
+            col.append(head)
 
-            net_grp = Adw.PreferencesGroup(title=esc("Connectivity"))
+            sec_grp = Adw.PreferencesGroup(title=esc("System Protection & Network"))
+
+            # Row 1: Firewall (UFW)
+            fw_ok, fw_detail = _query_firewall_status()
+            fw_row = Adw.ActionRow(
+                title=esc("Firewall (UFW)"),
+                subtitle=esc(fw_detail),
+            )
+            fw_row.set_activatable(False)
+            fw_row.add_prefix(Gtk.Image.new_from_icon_name("security-high-symbolic"))
+            fw_badge = Gtk.Label(label="Active" if fw_ok else "Ready")
+            fw_badge.add_css_class("oobe-net-ok" if fw_ok else "oobe-info-pill")
+            fw_badge.set_valign(Gtk.Align.CENTER)
+            fw_row.add_suffix(fw_badge)
+            sec_grp.add(fw_row)
+
+            # Row 2: 02 Agent & Local Dashboard
+            ag_row = Adw.ActionRow(
+                title=esc("02 Agent & Local Dashboard"),
+                subtitle=esc("Runs 100% locally on your machine — click 02 • in the top bar or run '02 dashboard' (127.0.0.1:8732)"),
+            )
+            ag_row.set_activatable(False)
+            ag_row.add_prefix(Gtk.Image.new_from_icon_name("system-run-symbolic"))
+            pill_demo = Gtk.Label(label="02 •")
+            pill_demo.add_css_class("oobe-pill-demo")
+            pill_demo.set_valign(Gtk.Align.CENTER)
+            ag_row.add_suffix(pill_demo)
+            sec_grp.add(ag_row)
+
+            # Row 3: Wi-Fi / Network
             self._wifi_row = Adw.ActionRow(
-                title=esc("Wi-Fi & Ethernet"),
+                title=esc("Wi-Fi & Network"),
                 subtitle=esc("Checking network status..."),
             )
+            self._wifi_row.add_prefix(Gtk.Image.new_from_icon_name("network-wireless-symbolic"))
             self._wifi_badge = Gtk.Label(label="Checking")
             self._wifi_badge.set_valign(Gtk.Align.CENTER)
             self._wifi_row.add_suffix(self._wifi_badge)
@@ -932,20 +1476,20 @@ def launch_gui(config_dir: Path | None = None) -> int:
             wifi_btn.set_valign(Gtk.Align.CENTER)
             wifi_btn.connect("clicked", self._on_open_wifi)
             self._wifi_row.add_suffix(wifi_btn)
-            net_grp.add(self._wifi_row)
-            col.append(net_grp)
+            sec_grp.add(self._wifi_row)
+            col.append(sec_grp)
 
             pwr_grp = Adw.PreferencesGroup(title=esc("Power Behavior"))
             self._awake_row = Adw.SwitchRow(
                 title=esc("Don't Sleep (Keep Awake)"),
-                subtitle=esc("Disable automatic suspend and screen blanking when idle"),
+                subtitle=esc("Disable automatic suspend and screen blanking while idle"),
                 active=self._keep_awake,
             )
             self._awake_row.connect("notify::active", self._on_keep_awake_toggled)
             pwr_grp.add(self._awake_row)
             col.append(pwr_grp)
 
-            return self._wrap_page(col, max_width=640)
+            return self._wrap_page(col, max_width=740)
 
         def _refresh_wifi(self) -> None:
             online, detail = _query_wifi_status()
@@ -985,62 +1529,32 @@ def launch_gui(config_dir: Path | None = None) -> int:
                     self._s_session.set_uint("idle-delay", 0 if keep else 300)
             self._toast("Keep Awake enabled." if keep else "Automatic sleep restored.")
 
-        # Step 5: You're Ready
+        # Step 5: You're All Set
         def _build_step_ready(self) -> Gtk.Widget:
             col = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=18)
             col.set_halign(Gtk.Align.CENTER)
             col.set_valign(Gtk.Align.CENTER)
             col.set_vexpand(True)
 
-            badge = Gtk.Box()
-            badge.set_halign(Gtk.Align.CENTER)
-            badge.set_valign(Gtk.Align.CENTER)
-            badge.add_css_class("oobe-ready-badge")
-            ico = Gtk.Image.new_from_icon_name("emblem-ok-symbolic")
-            ico.set_pixel_size(36)
-            ico.set_halign(Gtk.Align.CENTER)
-            ico.set_valign(Gtk.Align.CENTER)
-            ico.set_hexpand(True)
-            ico.set_vexpand(True)
-            badge.append(ico)
-            col.append(badge)
+            emblem = OobePortalEmblem(logo_size=88, check_mode=True)
+            col.append(emblem)
 
-            h1 = Gtk.Label(label="You're Ready")
+            h1 = Gtk.Label(label="You're All Set")
             h1.add_css_class("oobe-hero")
             col.append(h1)
 
             sub = Gtk.Label(
-                label="Your preferences are active right now. Enjoy a clean, fast 02_OS session.",
+                label="Your layout, window controls, and protection defaults are live right now. Enjoy a clean, fast 02_OS session.",
                 wrap=True,
                 justify=Gtk.Justification.CENTER,
             )
+            sub.set_max_width_chars(54)
             sub.add_css_class("oobe-subtitle")
             col.append(sub)
 
-            pill_card = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=14)
-            pill_card.add_css_class("oobe-surface")
-            pill_demo = Gtk.Label(label="● 02")
-            pill_demo.add_css_class("oobe-pill-demo")
-            pill_demo.set_valign(Gtk.Align.CENTER)
-            pill_txt = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
-            pt = Gtk.Label(label="Meet the 02 top-bar pill", xalign=0)
-            pt.add_css_class("heading")
-            pb = Gtk.Label(
-                label="Click the compact 02 status indicator in the top panel anytime to inspect your local agent service, open preferences, or adjust quick settings.",
-                xalign=0,
-                wrap=True,
-            )
-            pb.add_css_class("oobe-subtitle")
-            pb.set_max_width_chars(44)
-            pill_txt.append(pt)
-            pill_txt.append(pb)
-            pill_card.append(pill_demo)
-            pill_card.append(pill_txt)
-            col.append(pill_card)
-
             btns = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
             btns.set_halign(Gtk.Align.CENTER)
-            btns.set_margin_top(8)
+            btns.set_margin_top(6)
             app_btn = Gtk.Button(label="Open 02 Appearance")
             app_btn.connect("clicked", lambda _b: self._finish(open_appearance=True))
             start_btn = Gtk.Button(label="Start Using 02_OS")
@@ -1050,18 +1564,18 @@ def launch_gui(config_dir: Path | None = None) -> int:
             btns.append(start_btn)
             col.append(btns)
 
-            return self._wrap_page(col, max_width=580)
+            return self._wrap_page(col, max_width=640)
 
         def _on_page_changed(self, _carousel: Adw.Carousel, index: int) -> None:
             self._back_btn.set_visible(index > 0)
             is_last = index >= self.TOTAL_PAGES - 1
             self._skip_btn.set_visible(not is_last)
             if index == 0:
-                self._next_btn.set_label("Get Started")
+                self._next_btn.set_label("Get Started →")
             elif is_last:
                 self._next_btn.set_label("Start Using 02_OS")
             else:
-                self._next_btn.set_label("Next")
+                self._next_btn.set_label("Continue →")
 
         def _on_back(self, _btn) -> None:
             idx = max(0, int(round(self._carousel.get_position())) - 1)
@@ -1097,7 +1611,7 @@ def launch_gui(config_dir: Path | None = None) -> int:
 
         def do_startup(self) -> None:
             Adw.Application.do_startup(self)
-            Adw.StyleManager.get_default().set_color_scheme(Adw.ColorScheme.FORCE_DARK)
+            Adw.StyleManager.get_default().set_color_scheme(Adw.ColorScheme.FORCE_LIGHT)
             provider = Gtk.CssProvider()
             provider.load_from_string(OOBE_CSS)
             display = Gdk.Display.get_default()
