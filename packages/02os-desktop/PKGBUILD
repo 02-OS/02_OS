@@ -16,6 +16,7 @@ backup=(
     'etc/dconf/profile/user'
     'etc/dconf/profile/gdm'
     'etc/sysctl.d/99-02os-performance.conf'
+    'etc/sysctl.d/99-02os-security.conf'
     'etc/systemd/zram-generator.conf'
 )
 source=('02os-source.tar.gz')

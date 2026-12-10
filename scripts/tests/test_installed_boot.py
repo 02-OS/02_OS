@@ -688,25 +688,75 @@ class HardwareDefaultsTests(unittest.TestCase):
 
     def test_configure_systemd_boot_loader_hides_menu_and_preserves_entries(self):
         loader_script = Path(__file__).resolve().parents[2] / "profile/airootfs/usr/local/bin/02os-configure-boot-loader"
-        sample = "default @saved\ntimeout 3\nconsole-mode max\neditor no\n"
+        sample = "default @saved\ntimeout 3\nconsole-mode max\neditor yes\n"
         updated = self.module.configure_systemd_boot_loader_text(sample)
         self.assertIn("default @saved\n", updated)
         self.assertIn("timeout 0\n", updated)
         self.assertIn("console-mode keep\n", updated)
         self.assertIn("editor no\n", updated)
         self.assertNotIn("timeout 3", updated)
+        self.assertNotIn("editor yes", updated)
         with tempfile.TemporaryDirectory(prefix="02os-loader-") as tmp:
             root = Path(tmp)
             conf = root / "boot/loader/loader.conf"
             conf.parent.mkdir(parents=True)
-            conf.write_text("default arch-linux.efi\ntimeout 5\n", encoding="utf-8")
+            conf.write_text("default arch-linux.efi\ntimeout 5\neditor yes\n", encoding="utf-8")
             res = subprocess.run([str(loader_script), str(root)], text=True, capture_output=True)
             self.assertEqual(res.returncode, 0, res.stderr + res.stdout)
             text = conf.read_text(encoding="utf-8")
-            self.assertEqual(text, "default arch-linux.efi\ntimeout 0\nconsole-mode keep\n")
+            self.assertEqual(text, "default arch-linux.efi\ntimeout 0\neditor no\nconsole-mode keep\n")
             res_custom = subprocess.run([str(loader_script), "--timeout", "3", str(root)], text=True, capture_output=True)
             self.assertEqual(res_custom.returncode, 0, res_custom.stderr + res_custom.stdout)
             self.assertIn("timeout 3\n", conf.read_text(encoding="utf-8"))
+            self.assertIn("editor no\n", conf.read_text(encoding="utf-8"))
+
+    def test_security_baseline_configures_ufw_home_mode_and_nvidia_modeset(self):
+        with tempfile.TemporaryDirectory(prefix="02os-sec-baseline-") as tmp:
+            root = Path(tmp)
+            (root / "etc/default").mkdir(parents=True)
+            (root / "etc/ufw").mkdir(parents=True)
+            (root / "usr/lib/systemd/system").mkdir(parents=True)
+            (root / "usr/lib/systemd/system/ufw.service").write_text("[Unit]\nDescription=ufw\n", encoding="utf-8")
+            (root / "etc/default/ufw").write_text(
+                'DEFAULT_INPUT_POLICY="ACCEPT"\nDEFAULT_OUTPUT_POLICY="ACCEPT"\nDEFAULT_FORWARD_POLICY="ACCEPT"\n',
+                encoding="utf-8",
+            )
+            (root / "etc/ufw/ufw.conf").write_text("ENABLED=no\nLOGLEVEL=low\n", encoding="utf-8")
+            (root / "etc/login.defs").write_text("UMASK 022\n#HOME_MODE 0755\n", encoding="utf-8")
+
+            enabled_services = []
+
+            class FakeInst:
+                target = root
+                _hooks = ["base", "systemd", "kms", "filesystems"]
+                _kernel_params = ["root=UUID=1"]
+
+                def enable_service(self, unit):
+                    enabled_services.append(unit)
+                    dst = root / "etc/systemd/system/multi-user.target.wants" / unit
+                    dst.parent.mkdir(parents=True, exist_ok=True)
+                    dst.symlink_to(f"/usr/lib/systemd/system/{unit}")
+
+            inst = FakeInst()
+            self.plugin._configure_security_baseline(inst)
+            self.assertEqual(enabled_services, ["ufw.service"])
+            self.assertIn("ENABLED=yes", (root / "etc/ufw/ufw.conf").read_text(encoding="utf-8"))
+            defaults_txt = (root / "etc/default/ufw").read_text(encoding="utf-8")
+            self.assertIn('DEFAULT_INPUT_POLICY="DROP"', defaults_txt)
+            self.assertIn('DEFAULT_OUTPUT_POLICY="ACCEPT"', defaults_txt)
+            self.assertIn('DEFAULT_FORWARD_POLICY="DROP"', defaults_txt)
+            self.assertIn("HOME_MODE\t0700", (root / "etc/login.defs").read_text(encoding="utf-8"))
+
+            prev = os.environ.get("O2OS_NVIDIA_MODESET")
+            os.environ["O2OS_NVIDIA_MODESET"] = "1"
+            try:
+                self.plugin._prepare_boot(inst)
+                self.assertIn("nvidia_drm.modeset=1", inst._kernel_params)
+            finally:
+                if prev is None:
+                    os.environ.pop("O2OS_NVIDIA_MODESET", None)
+                else:
+                    os.environ["O2OS_NVIDIA_MODESET"] = prev
 
 
 if __name__ == "__main__":

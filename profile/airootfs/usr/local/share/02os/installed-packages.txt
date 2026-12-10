@@ -27,6 +27,7 @@ power-profiles-daemon
 python-gobject
 rtkit
 sof-firmware
+ufw
 vulkan-swrast
 wireless-regdb
 wl-clipboard

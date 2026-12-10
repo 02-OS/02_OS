@@ -539,6 +539,7 @@ class OSProfileTests(unittest.TestCase):
             self.assertEqual((target / "etc/os-release").read_text(), identity)
             self.assertEqual(vendor_identity.read_text(), identity)
             for rel in (
+                "etc/sysctl.d/99-02os-security.conf",
                 "etc/dconf/profile/gdm",
                 "etc/dconf/db/gdm.d/00-02os-branding",
                 "usr/share/pixmaps/02os-logo.svg",
@@ -945,6 +946,7 @@ class OSProfileTests(unittest.TestCase):
             "usr/local/bin/02os-check-desktop",
             "usr/local/share/02os/desktop-compatibility.json",
             "etc/sysctl.d/99-02os-performance.conf",
+            "etc/sysctl.d/99-02os-security.conf",
             "etc/systemd/zram-generator.conf",
             "etc/os-release",
             "etc/dconf/profile/gdm",

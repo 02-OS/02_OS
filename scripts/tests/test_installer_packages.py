@@ -142,15 +142,35 @@ class InstallerPackageTests(unittest.TestCase):
                 func = stmt.value.func
                 if isinstance(func, ast.Attribute):
                     calls.append(func.attr)
-        self.assertEqual(calls, ["_install_desktop_packages", "_ensure_hardware_defaults", "_provision", "arch_chroot", "_activate_theme", "arch_chroot"])
+        self.assertEqual(
+            calls,
+            [
+                "_install_desktop_packages",
+                "_ensure_hardware_defaults",
+                "_provision",
+                "_configure_security_baseline",
+                "arch_chroot",
+                "_activate_theme",
+                "arch_chroot",
+            ],
+        )
         install_calls = []
         for stmt in functions["on_install"].body:
             if isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Call):
                 func = stmt.value.func
                 if isinstance(func, ast.Attribute):
                     install_calls.append(func.attr)
-        self.assertEqual(install_calls, ["add_additional_packages", "_provision", "_prepare_boot",
-                                         "_configure_boot_branding", "_activate_theme"])
+        self.assertEqual(
+            install_calls,
+            [
+                "add_additional_packages",
+                "_provision",
+                "_configure_login_defs",
+                "_prepare_boot",
+                "_configure_boot_branding",
+                "_activate_theme",
+            ],
+        )
 
     def test_package_hooks_use_signed_or_legacy_path(self):
         spec = importlib.util.spec_from_file_location("archinstall_plugin", PLUGIN)
@@ -164,9 +184,9 @@ class InstallerPackageTests(unittest.TestCase):
                 installation.target = Path("/mnt/disposable")
                 plugin = module.Plugin()
                 for method in (
-                    "_provision", "_prepare_boot", "_configure_boot_branding",
+                    "_provision", "_configure_login_defs", "_prepare_boot", "_configure_boot_branding",
                     "_activate_theme", "_install_desktop_packages",
-                    "_ensure_hardware_defaults", "_install_browsers",
+                    "_ensure_hardware_defaults", "_configure_security_baseline", "_install_browsers",
                 ):
                     setattr(plugin, method, getattr(trace, method))
                 with (
@@ -183,12 +203,14 @@ class InstallerPackageTests(unittest.TestCase):
                     ]))
                 expected.extend([
                     call._provision(installation),
+                    call._configure_login_defs(installation),
                     call._prepare_boot(installation),
                     call._configure_boot_branding(installation),
                     call._activate_theme(installation),
                     call._install_desktop_packages(installation),
                     call._ensure_hardware_defaults(installation),
                     call._provision(installation),
+                    call._configure_security_baseline(installation),
                     call.installation.arch_chroot("/usr/local/bin/02os-check-desktop"),
                 ])
                 if signed:
@@ -355,6 +377,7 @@ class InstalledLauncherTests(unittest.TestCase):
             "usr/local/bin/02os-check-desktop": "#!/bin/sh\nexit 0\n",
             "usr/local/share/02os/desktop-compatibility.json": "{}\n",
             "etc/sysctl.d/99-02os-performance.conf": "vm.swappiness = 180\n",
+            "etc/sysctl.d/99-02os-security.conf": "kernel.kptr_restrict = 2\nfs.suid_dumpable = 0\n",
             "etc/systemd/zram-generator.conf": "[zram0]\nzram-size = ram / 2\n",
             "usr/lib/tmpfiles.d/02os-zero-portal.conf": "d /run/02os-zero-portal 0770 root gdm -\n",
             "usr/share/icons/hicolor/scalable/apps/02os-logo.svg": "<svg/>\n",

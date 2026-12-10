@@ -1,6 +1,6 @@
 #!/bin/bash
 # Configure systemd-boot loader.conf for seamless silent normal startup
-# (timeout 0, console-mode keep) while preserving fallback/recovery access.
+# (timeout 0, console-mode keep, editor no) while preserving fallback/recovery access.
 # Users can reveal the boot menu at any time by holding Space during power-on
 # or running: systemctl reboot --boot-loader-menu=5
 set -euo pipefail
@@ -21,8 +21,8 @@ while [[ $# -gt 0 ]]; do
       cat <<'EOF'
 Usage: 02os-configure-boot-loader [--timeout VALUE] [ROOT]
 
-Set timeout (default: 0) and console-mode keep in systemd-boot loader.conf
-while preserving default entry, editor, comments, and custom options.
+Set timeout (default: 0), console-mode keep, and editor no in systemd-boot
+loader.conf while preserving default entry, comments, and custom options.
 Hold Space during boot to show the menu, or run:
   systemctl reboot --boot-loader-menu=5
 EOF
@@ -58,7 +58,7 @@ update_loader_conf() {
   dir="$(dirname -- "${conf}")"
   tmp="$(mktemp "${dir}/.loader.conf.XXXXXX")"
   if ! awk -v tval="${timeout_value}" '
-    BEGIN { saw_timeout = 0; saw_console = 0 }
+    BEGIN { saw_timeout = 0; saw_console = 0; saw_editor = 0 }
     /^[[:space:]]*timeout([[:space:]]+|$)/ {
       if (!saw_timeout) {
         print "timeout " tval
@@ -73,10 +73,18 @@ update_loader_conf() {
       }
       next
     }
+    /^[[:space:]]*editor([[:space:]]+|$)/ {
+      if (!saw_editor) {
+        print "editor no"
+        saw_editor = 1
+      }
+      next
+    }
     { print }
     END {
       if (!saw_timeout) print "timeout " tval
       if (!saw_console) print "console-mode keep"
+      if (!saw_editor) print "editor no"
     }
   ' "${conf}" > "${tmp}"; then
     rm -f -- "${tmp}"
@@ -87,7 +95,7 @@ update_loader_conf() {
   if [[ "${before_sum}" != "${after_sum}" ]]; then
     chmod --reference="${conf}" -- "${tmp}"
     mv -f -- "${tmp}" "${conf}"
-    echo "02os-configure-boot-loader: updated ${conf} (timeout ${timeout_value}, console-mode keep)"
+    echo "02os-configure-boot-loader: updated ${conf} (timeout ${timeout_value}, console-mode keep, editor no)"
   else
     rm -f -- "${tmp}"
   fi

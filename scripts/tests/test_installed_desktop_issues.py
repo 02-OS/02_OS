@@ -295,7 +295,59 @@ default_options="--splash /usr/share/systemd/bootctl/splash-arch.bmp"
         self.assertEqual(first["appearance"], "02")
         self.assertEqual(first["launcher"], "launcher-ready")
         self.assertEqual(first["firmware"], "firmware-plugin-absent")
+        self.assertEqual(first["security"], "security-overlay-ready")
         self.assertTrue(first["boot"].startswith("splash-"))
+
+    def test_security_baseline_contract_enforces_sysctl_ufw_loader_and_no_sshd(self):
+        with tempfile.TemporaryDirectory(prefix="02os-sec-check-") as tmp:
+            root = Path(tmp)
+            (root / "etc/sysctl.d").mkdir(parents=True)
+            shutil.copyfile(
+                OVERLAY / "etc/sysctl.d/99-02os-security.conf",
+                root / "etc/sysctl.d/99-02os-security.conf",
+            )
+            (root / "etc/dconf/db/local.d").mkdir(parents=True)
+            shutil.copyfile(
+                OVERLAY / "etc/dconf/db/local.d/00-02os",
+                root / "etc/dconf/db/local.d/00-02os",
+            )
+            (root / "boot/loader").mkdir(parents=True)
+            (root / "boot/loader/loader.conf").write_text(
+                "default 02os.conf\ntimeout 0\nconsole-mode keep\neditor no\n",
+                encoding="utf-8",
+            )
+            (root / "var/lib/pacman/local/ufw-0.36.2-5").mkdir(parents=True)
+            wants = root / "etc/systemd/system/multi-user.target.wants"
+            wants.mkdir(parents=True)
+            (wants / "ufw.service").symlink_to("/usr/lib/systemd/system/ufw.service")
+            (root / "etc/ufw").mkdir(parents=True)
+            (root / "etc/ufw/ufw.conf").write_text("ENABLED=yes\n", encoding="utf-8")
+
+            self.assertEqual(self.session.check_security(root), "security-hardened")
+
+            # Enabling sshd.service must fail
+            (wants / "sshd.service").symlink_to("/usr/lib/systemd/system/sshd.service")
+            with self.assertRaisesRegex(ValueError, "sshd"):
+                self.session.check_security(root)
+            (wants / "sshd.service").unlink()
+
+            # Missing editor no in loader.conf must fail
+            (root / "boot/loader/loader.conf").write_text("default 02os.conf\ntimeout 0\n", encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "editor no"):
+                self.session.check_security(root)
+            (root / "boot/loader/loader.conf").write_text("default 02os.conf\ntimeout 0\neditor no\n", encoding="utf-8")
+
+            # Disabling ufw must fail
+            (root / "etc/ufw/ufw.conf").write_text("ENABLED=no\n", encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "ENABLED=yes"):
+                self.session.check_security(root)
+            (root / "etc/ufw/ufw.conf").write_text("ENABLED=yes\n", encoding="utf-8")
+
+            # Leaking live sudoers must fail
+            (root / "etc/sudoers.d").mkdir(parents=True)
+            (root / "etc/sudoers.d/01-live").write_text("live ALL=(ALL) NOPASSWD: ALL\n", encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "live-only file leaked"):
+                self.session.check_security(root)
 
     def test_non_uki_preset_keeps_fallback_uki_commented_and_valid_shell(self):
         non_uki = """\

@@ -137,6 +137,8 @@ if [[ "${OS02_PACKAGE_STAGE_ONLY:-0}" == 1 ]]; then
     exit 0
 fi
 docker run --rm \
+    -e CARGO_HTTP_MULTIPLEXING=false \
+    -e CARGO_NET_RETRY=5 \
     --mount "type=bind,src=$work,dst=/input,readonly" \
     --mount "type=bind,src=$output,dst=/output" \
     "${OS02_ARCH_BUILD_IMAGE:-archlinux:latest}" bash -c '

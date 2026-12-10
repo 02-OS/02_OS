@@ -139,6 +139,7 @@ required=(
   usr/local/bin/02os-check-desktop
   usr/local/share/02os/desktop-compatibility.json
   etc/sysctl.d/99-02os-performance.conf
+  etc/sysctl.d/99-02os-security.conf
   etc/systemd/zram-generator.conf
   usr/bin/02
   usr/bin/02-agentd
@@ -230,6 +231,7 @@ is_packaged_entry() {
     usr/share/gnome-shell/theme/02os|usr/share/02os/appearance|\
     etc/skel/.config/gtk-3.0|etc/skel/.config/gtk-4.0|etc/skel/.config/gnome-shell|\
     usr/share/plymouth/themes/02-zero-portal|etc/sysctl.d/99-02os-performance.conf|\
+    etc/sysctl.d/99-02os-security.conf|\
     etc/systemd/zram-generator.conf|etc/dconf/profile/user|etc/dconf/profile/gdm|\
     etc/dconf/db/local.d/00-02os|etc/dconf/db/local.d/10-variant|etc/02os/appearance|\
     etc/dconf/db/gdm.d/00-02os-branding|\

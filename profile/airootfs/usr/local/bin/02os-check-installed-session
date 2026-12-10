@@ -229,6 +229,65 @@ def check_launcher(root):
     return "launcher-ready"
 
 
+def check_security(root):
+    sysctl_path = root / "etc/sysctl.d/99-02os-security.conf"
+    if not sysctl_path.is_file() or sysctl_path.is_symlink():
+        raise ValueError("missing security sysctl baseline: etc/sysctl.d/99-02os-security.conf")
+    sysctl_text = sysctl_path.read_text(encoding="utf-8", errors="replace")
+    for required_line in ("kernel.kptr_restrict = 2", "fs.suid_dumpable = 0"):
+        if required_line not in sysctl_text:
+            raise ValueError(f"99-02os-security.conf missing required setting: {required_line}")
+
+    defaults = merged_defaults(root)
+    if defaults.get("org/gnome/desktop/screensaver", {}).get("lock-enabled") != "true":
+        raise ValueError("installed dconf defaults do not enable screen locking (lock-enabled=true)")
+    if defaults.get("org/gnome/desktop/session", {}).get("idle-delay") != "uint32 300":
+        raise ValueError("installed dconf defaults do not set idle-delay=uint32 300")
+
+    is_installed_target = not (root / "usr/local/share/02os/archinstall_plugin.py").exists()
+    if not is_installed_target:
+        return "security-overlay-ready"
+
+    for live_only in (
+        "etc/sudoers.d/01-live",
+        "etc/polkit-1/rules.d/10-live-power.rules",
+        "usr/share/polkit-1/actions/xyz.o2os.Setup.policy",
+        "usr/local/bin/02os-setup",
+        "usr/local/libexec/02os-setup-helper",
+        "usr/local/bin/02os-install",
+        "etc/xdg/autostart/02os-setup-welcome.desktop",
+    ):
+        if (root / live_only).exists() or (root / live_only).is_symlink():
+            raise ValueError(f"live-only file leaked into installed target: {live_only}")
+
+    for rel_loader in ("boot/loader/loader.conf", "efi/loader/loader.conf"):
+        loader = root / rel_loader
+        if loader.is_file() and not loader.is_symlink():
+            lines = [ln.strip() for ln in loader.read_text(encoding="utf-8", errors="replace").splitlines()]
+            if "editor no" not in lines:
+                raise ValueError(f"{rel_loader} does not disable bootloader kernel cmdline editor (editor no)")
+
+    multi_wants = root / "etc/systemd/system/multi-user.target.wants"
+    if (multi_wants / "sshd.service").exists() or (multi_wants / "sshd.service").is_symlink():
+        raise ValueError("sshd.service must not be enabled by default on installed systems")
+
+    database = root / "var/lib/pacman/local"
+    if database.is_dir():
+        if package_present(database, "ufw") is not True:
+            raise ValueError("ufw firewall package is not installed")
+        ufw_link = multi_wants / "ufw.service"
+        if not ufw_link.exists() and not ufw_link.is_symlink():
+            raise ValueError("ufw.service is not enabled in multi-user.target.wants")
+        ufw_conf = root / "etc/ufw/ufw.conf"
+        if not ufw_conf.is_file() or ufw_conf.is_symlink():
+            raise ValueError("missing etc/ufw/ufw.conf")
+        ufw_lines = [ln.strip() for ln in ufw_conf.read_text(encoding="utf-8", errors="replace").splitlines()]
+        if "ENABLED=yes" not in ufw_lines:
+            raise ValueError("etc/ufw/ufw.conf does not set ENABLED=yes")
+
+    return "security-hardened"
+
+
 def check(root):
     root = Path(root)
     return {
@@ -236,6 +295,7 @@ def check(root):
         "boot": check_boot_splash(root),
         "firmware": check_firmware(root),
         "launcher": check_launcher(root),
+        "security": check_security(root),
     }
 
 
@@ -248,7 +308,7 @@ def main():
     except (OSError, ValueError) as error:
         print(f"02os-check-installed-session: {error}", file=sys.stderr)
         return 1
-    for name in ("appearance", "boot", "firmware", "launcher"):
+    for name in ("appearance", "boot", "firmware", "launcher", "security"):
         print(f"{name}: {result[name]}")
     return 0
 

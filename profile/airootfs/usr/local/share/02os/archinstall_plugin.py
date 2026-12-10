@@ -80,6 +80,7 @@ class Plugin:
                 "/usr/local/bin/02os-install-signed-packages", str(installation.target),
             ])
         self._provision(installation)
+        self._configure_login_defs(installation)
         self._prepare_boot(installation)
         self._configure_boot_branding(installation)
         self._activate_theme(installation)
@@ -88,6 +89,7 @@ class Plugin:
         self._install_desktop_packages(installation)
         self._ensure_hardware_defaults(installation)
         self._provision(installation)
+        self._configure_security_baseline(installation)
         installation.arch_chroot("/usr/local/bin/02os-check-desktop")
         # The desktop and its official dependencies are installed by this point.
         # Run inside the target so browser payloads and dependency transactions
@@ -461,6 +463,101 @@ class Plugin:
             if callable(enable):
                 enable("bluetooth.service")
 
+    def _configure_login_defs(self, installation):
+        """Ensure newly created user home directories default to mode 0700."""
+        from pathlib import Path
+        import re
+
+        target_value = getattr(installation, "target", None)
+        if not target_value:
+            return
+        target_root = Path(str(target_value))
+        login_defs = target_root / "etc/login.defs"
+        if not login_defs.is_file() or login_defs.is_symlink():
+            return
+        lines = login_defs.read_text(encoding="utf-8", errors="replace").splitlines()
+        out = []
+        saw = False
+        for line in lines:
+            if re.match(r"^\s*#?\s*HOME_MODE\b", line):
+                if not saw:
+                    out.append("HOME_MODE\t0700")
+                    saw = True
+                continue
+            out.append(line)
+        if not saw:
+            out.append("HOME_MODE\t0700")
+        updated = "\n".join(out) + "\n"
+        if updated != login_defs.read_text(encoding="utf-8", errors="replace"):
+            login_defs.write_text(updated, encoding="utf-8")
+
+    def _configure_security_baseline(self, installation):
+        """Enforce 02_OS launch security defaults: ufw default-deny firewall & private home mode."""
+        from pathlib import Path
+        import re
+
+        target_value = getattr(installation, "target", None)
+        if not target_value:
+            return
+        target_root = Path(str(target_value))
+        if not target_root.is_dir():
+            return
+
+        self._configure_login_defs(installation)
+
+        # Configure ufw default-deny incoming / allow outgoing / deny routed and enable at boot.
+        ufw_defaults = target_root / "etc/default/ufw"
+        if ufw_defaults.is_file() and not ufw_defaults.is_symlink():
+            desired_policies = {
+                "DEFAULT_INPUT_POLICY": '"DROP"',
+                "DEFAULT_OUTPUT_POLICY": '"ACCEPT"',
+                "DEFAULT_FORWARD_POLICY": '"DROP"',
+            }
+            lines = ufw_defaults.read_text(encoding="utf-8", errors="replace").splitlines()
+            seen = set()
+            out = []
+            for line in lines:
+                replaced = False
+                for key, val in desired_policies.items():
+                    if re.match(rf"^\s*#?\s*{key}=", line):
+                        if key not in seen:
+                            out.append(f"{key}={val}")
+                            seen.add(key)
+                        replaced = True
+                        break
+                if not replaced:
+                    out.append(line)
+            for key, val in desired_policies.items():
+                if key not in seen:
+                    out.append(f"{key}={val}")
+            ufw_defaults.write_text("\n".join(out) + "\n", encoding="utf-8")
+
+        ufw_conf = target_root / "etc/ufw/ufw.conf"
+        if ufw_conf.is_file() and not ufw_conf.is_symlink():
+            lines = ufw_conf.read_text(encoding="utf-8", errors="replace").splitlines()
+            out = []
+            saw_enabled = False
+            for line in lines:
+                if re.match(r"^\s*#?\s*ENABLED=", line):
+                    if not saw_enabled:
+                        out.append("ENABLED=yes")
+                        saw_enabled = True
+                    continue
+                out.append(line)
+            if not saw_enabled:
+                out.append("ENABLED=yes")
+            ufw_conf.write_text("\n".join(out) + "\n", encoding="utf-8")
+
+        ufw_unit = target_root / "usr/lib/systemd/system/ufw.service"
+        ufw_wants = target_root / "etc/systemd/system/multi-user.target.wants/ufw.service"
+        if _has_entry(ufw_unit) and not _is_masked_unit(target_root, "ufw.service") and not _has_entry(ufw_wants):
+            enable = getattr(installation, "enable_service", None)
+            if callable(enable):
+                enable("ufw.service")
+            if not _has_entry(ufw_wants):
+                ufw_wants.parent.mkdir(parents=True, exist_ok=True)
+                ufw_wants.symlink_to("/usr/lib/systemd/system/ufw.service")
+
     def _provision(self, installation):
         from pathlib import Path
         import subprocess
@@ -562,7 +659,7 @@ def retitle_owned_boot_text(text, kernel_parameters, kind):
 
 
 def configure_systemd_boot_loader_text(text, timeout="0"):
-    """Hide systemd-boot countdown on normal boot and keep firmware GOP mode.
+    """Hide systemd-boot countdown on normal boot, keep firmware GOP mode, and disable kernel-cmdline editor.
 
     Hold Space during power-on (or run `systemctl reboot --boot-loader-menu=5`)
     to show the boot menu, fallback UKI, and firmware entry at any time.
@@ -570,6 +667,7 @@ def configure_systemd_boot_loader_text(text, timeout="0"):
     out = []
     saw_timeout = False
     saw_console = False
+    saw_editor = False
     for line in text.splitlines():
         stripped = line.lstrip()
         if stripped == "timeout" or stripped.startswith(("timeout ", "timeout\t")):
@@ -582,11 +680,18 @@ def configure_systemd_boot_loader_text(text, timeout="0"):
                 out.append("console-mode keep")
                 saw_console = True
             continue
+        if stripped == "editor" or stripped.startswith(("editor ", "editor\t")):
+            if not saw_editor:
+                out.append("editor no")
+                saw_editor = True
+            continue
         out.append(line)
     if not saw_timeout:
         out.append(f"timeout {timeout}")
     if not saw_console:
         out.append("console-mode keep")
+    if not saw_editor:
+        out.append("editor no")
     return "\n".join(out) + "\n"
 
 
