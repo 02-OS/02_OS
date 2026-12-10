@@ -3,27 +3,7 @@ name: Validate native packages
 on:
   push:
     branches: [master]
-    paths:
-      - '.github/workflows/package-validation.yml'
-      - 'build.sh'
-      - 'packages/**'
-      - 'packaging/**'
-      - 'components/02-agent/**'
-      - 'profile/**'
-      - 'scripts/*package*'
-      - 'scripts/browser-packages/**'
-      - 'scripts/prepare-signed-iso-profile.py'
   pull_request:
-    paths:
-      - '.github/workflows/package-validation.yml'
-      - 'build.sh'
-      - 'packages/**'
-      - 'packaging/**'
-      - 'components/02-agent/**'
-      - 'profile/**'
-      - 'scripts/*package*'
-      - 'scripts/browser-packages/**'
-      - 'scripts/prepare-signed-iso-profile.py'
   workflow_dispatch:
 
 permissions:
@@ -35,7 +15,27 @@ jobs:
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 0
+      - name: Detect packaging and profile scope
+        id: scope
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "${GITHUB_EVENT_NAME}" != "pull_request" ]]; then
+            echo "run_build=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          base_sha="${{ github.event.pull_request.base.sha }}"
+          changed="$(git diff --name-only "${base_sha}" HEAD || true)"
+          if printf '%s\n' "${changed}" | grep -Eq '^(\.github/workflows/package-validation\.yml|build\.sh|packages/|packaging/|components/02-agent/|profile/|scripts/.*package|scripts/browser-packages/|scripts/prepare-signed-iso-profile\.py)'; then
+            echo "run_build=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "No packaging or profile paths changed; skipping heavy Arch container build."
+            echo "run_build=false" >> "$GITHUB_OUTPUT"
+          fi
       - name: Check scripts and recipes
+        if: steps.scope.outputs.run_build == 'true'
         run: |
           for script in scripts/build-02os-packages.sh scripts/build-browser-packages.sh packages/*/PKGBUILD packages/*/*.install; do
             bash -n "$script"
@@ -43,10 +43,13 @@ jobs:
           python3 -m py_compile scripts/build-package-repo.py scripts/migrate-installed-packages.py scripts/prepare-signed-iso-profile.py
           python3 -m unittest discover -s scripts/tests -p test_package_archive_manifest.py -v
       - name: Build first-party packages and test the runtime
+        if: steps.scope.outputs.run_build == 'true'
         run: bash scripts/build-02os-packages.sh 0.0.1 "$RUNNER_TEMP/first-party"
       - name: Verify vendor sources and build browsers
+        if: steps.scope.outputs.run_build == 'true'
         run: bash scripts/build-browser-packages.sh --package-only --output "$RUNNER_TEMP/browsers"
       - name: Store unsigned validation artifacts
+        if: steps.scope.outputs.run_build == 'true'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: native-packages-${{ github.sha }}

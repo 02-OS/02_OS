@@ -54,7 +54,7 @@ jobs:
         with:
           workspaces: components/02-agent
       - name: Install regression validators
-        run: sudo apt-get update && sudo apt-get install -y desktop-file-utils libglib2.0-bin dconf-cli gnupg
+        run: sudo apt-get update && sudo apt-get install -y desktop-file-utils libglib2.0-bin dconf-cli gnupg python3-gi python3-gi-cairo gir1.2-gtk-4.0 gir1.2-adw-1 gir1.2-pango-1.0
       - name: Build actual CLI and daemon with locked dependencies
         run: cargo build --locked --workspace --manifest-path components/02-agent/Cargo.toml
       - name: Exercise all profile, installer, release and runtime regressions
