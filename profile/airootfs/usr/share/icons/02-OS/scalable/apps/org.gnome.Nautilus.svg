@@ -1,1 +1,15 @@
-thunar.svg
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="100%" height="100%">
+  <defs>
+    <linearGradient id="files-pocket" x1="0" y1="0" x2="0.25" y2="1">
+      <stop stop-color="#66dcff"/>
+      <stop offset="0.55" stop-color="#24a9fa"/>
+      <stop offset="1" stop-color="#1575e6"/>
+    </linearGradient>
+  </defs>
+  <path fill="#1468cc" d="M40 128Q40 68 100 68H183Q203 68 217 82L245 110H412Q472 110 472 170V380Q472 442 410 442H102Q40 442 40 380Z"/>
+    <rect x="68" y="134" width="376" height="220" rx="28" fill="#f3fbff"/>
+    <path fill="#1155b4" d="M32 245Q32 193 84 193H225Q245 193 261 181L282 165Q298 153 318 153H428Q480 153 480 205V390Q480 450 420 450H92Q32 450 32 390Z"/>
+    <path fill="url(#files-pocket)" d="M32 240Q32 188 84 188H225Q245 188 261 176L282 160Q298 148 318 148H428Q480 148 480 200V378Q480 438 420 438H92Q32 438 32 378Z"/>
+    <path d="M34 232Q36 190 84 190H225Q245 190 261 178L282 162Q298 150 318 150H428Q475 150 478 194" fill="none" stroke="#c0f5ff" stroke-width="4"/>
+</svg>

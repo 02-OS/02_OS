@@ -443,34 +443,63 @@ def get_app_icons():
     """
     icons["fastfetch"] = (defs_fetch, "bg-fetch", art_fetch)
 
-    # 13. gnome-control-center (Settings)
-    defs_settings = """
-    <linearGradient id="bg-settings" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0%" stop-color="#334155"/>
-      <stop offset="50%" stop-color="#475569"/>
-      <stop offset="100%" stop-color="#64748b"/>
+    # GNOME desktop launchers have their own silhouettes at dock sizes.
+    files_defs = """
+    <linearGradient id="files-pocket" x1="0" y1="0" x2="0.25" y2="1">
+      <stop stop-color="#66dcff"/>
+      <stop offset="0.55" stop-color="#24a9fa"/>
+      <stop offset="1" stop-color="#1575e6"/>
     </linearGradient>
-    <linearGradient id="gear-metal" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0%" stop-color="#f8fafc"/>
-      <stop offset="100%" stop-color="#94a3b8"/>
+    """
+    files_art = """
+    <path fill="#1468cc" d="M40 128Q40 68 100 68H183Q203 68 217 82L245 110H412Q472 110 472 170V380Q472 442 410 442H102Q40 442 40 380Z"/>
+    <rect x="68" y="134" width="376" height="220" rx="28" fill="#f3fbff"/>
+    <path fill="#1155b4" d="M32 245Q32 193 84 193H225Q245 193 261 181L282 165Q298 153 318 153H428Q480 153 480 205V390Q480 450 420 450H92Q32 450 32 390Z"/>
+    <path fill="url(#files-pocket)" d="M32 240Q32 188 84 188H225Q245 188 261 176L282 160Q298 148 318 148H428Q480 148 480 200V378Q480 438 420 438H92Q32 438 32 378Z"/>
+    <path d="M34 232Q36 190 84 190H225Q245 190 261 178L282 162Q298 150 318 150H428Q475 150 478 194" fill="none" stroke="#c0f5ff" stroke-width="4"/>
+    """
+    icons["org.gnome.Nautilus"] = (files_defs, None, files_art)
+
+    console_defs = """
+    <linearGradient id="console-frame" x1="0" y1="0" x2="0" y2="1">
+      <stop stop-color="#acbfd2"/>
+      <stop offset="1" stop-color="#4a5d75"/>
+    </linearGradient>
+    <linearGradient id="console-screen" x1="0" y1="0" x2="1" y2="1">
+      <stop stop-color="#27354a"/>
+      <stop offset="1" stop-color="#09121f"/>
+    </linearGradient>
+    """
+    console_art = """
+    <rect x="34" y="62" width="444" height="388" rx="72" fill="url(#console-frame)"/>
+    <rect x="48" y="76" width="416" height="352" rx="58" fill="url(#console-screen)"/>
+    <g fill="none" stroke-linecap="round" stroke-linejoin="round" stroke-width="34">
+      <path d="M136 179L215 249L136 319" stroke="#f5faff"/>
+      <path d="M261 320H365" stroke="#46daff"/>
+    </g>
+    """
+    icons["org.gnome.Console"] = (console_defs, None, console_art)
+
+    # One machined gear with a recessed blue hub.
+    defs_settings = """
+    <linearGradient id="gear-metal" x1="0.25" y1="0" x2="0.75" y2="1">
+      <stop stop-color="#f4f9ff"/>
+      <stop offset="0.54" stop-color="#c2d2e6"/>
+      <stop offset="1" stop-color="#899fb9"/>
+    </linearGradient>
+    <linearGradient id="gear-hub" x1="0" y1="0" x2="0.35" y2="1">
+      <stop stop-color="#65e5ff"/>
+      <stop offset="1" stop-color="#1388ef"/>
     </linearGradient>
     """
     art_settings = """
-    <!-- Gear Assembly -->
-    <g transform="translate(230, 260)">
-      <!-- Main Gear -->
-      <circle cx="0" cy="0" r="100" fill="none" stroke="url(#gear-metal)" stroke-width="36" stroke-dasharray="32, 20.3"/>
-      <circle cx="0" cy="0" r="54" fill="#1e293b"/>
-      <circle cx="0" cy="0" r="24" fill="#38bdf8"/>
-    </g>
-    <g transform="translate(330, 160)">
-      <!-- Smaller Gear -->
-      <circle cx="0" cy="0" r="60" fill="none" stroke="url(#gear-metal)" stroke-width="24" stroke-dasharray="20, 11.4"/>
-      <circle cx="0" cy="0" r="32" fill="#1e293b"/>
-      <circle cx="0" cy="0" r="14" fill="#a855f7"/>
-    </g>
+    <path fill="url(#gear-metal)" stroke="#647790" stroke-width="7" stroke-linejoin="round"
+      d="M222 34H290Q300 34 302 44L312 88Q326 93 339 100L378 76Q386 71 394 79L433 118Q441 126 436 134L412 173Q419 186 424 200L468 210Q478 212 478 222V290Q478 300 468 302L424 312Q419 326 412 339L436 378Q441 386 433 394L394 433Q386 441 378 436L339 412Q326 419 312 424L302 468Q300 478 290 478H222Q212 478 210 468L200 424Q186 419 173 412L134 436Q126 441 118 433L79 394Q71 386 76 378L100 339Q93 326 88 312L44 302Q34 300 34 290V222Q34 212 44 210L88 200Q93 186 100 173L76 134Q71 126 79 118L118 79Q126 71 134 76L173 100Q186 93 200 88L210 44Q212 34 222 34Z"/>
+    <circle cx="256" cy="259" r="111" fill="#f0f6ff"/>
+    <circle cx="256" cy="253" r="109" fill="#354961"/>
+    <circle cx="256" cy="256" r="76" fill="url(#gear-hub)"/>
     """
-    icons["gnome-control-center"] = (defs_settings, "bg-settings", art_settings)
+    icons["gnome-control-center"] = (defs_settings, None, art_settings)
 
     # 14. gnome-tweaks (Tweaks)
     defs_tweaks = """
