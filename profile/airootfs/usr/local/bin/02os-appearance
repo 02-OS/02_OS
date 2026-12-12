@@ -119,7 +119,7 @@ DOCK_BG_LIGHT = "rgb(241,245,249)"
 
 SECTIONS = (
     ("themes", "Themes", "preferences-desktop-theme-symbolic"),
-    ("lock-screen", "Lock Screen", "system-lock-screen-symbolic"),
+    ("lock-screen", "Lock & Login", "system-lock-screen-symbolic"),
     ("dock", "Taskbar & Dock", "preferences-desktop-display-symbolic"),
     ("topbar", "Top Bar & Status", "preferences-system-time-symbolic"),
     ("windows", "Windows & Layout", "view-grid-symbolic"),
@@ -133,6 +133,57 @@ LOCK_MEDIA = {
     "video": ("MP4, MOV, MKV or WebM", ("mp4", "mov", "mkv", "webm"), "mov,matroska"),
 }
 LOCK_VIDEO_SECONDS = 20
+DEFAULT_LOGIN_MEDIA_DIR = Path("/var/lib/02os/login-screen")
+LOGIN_MEDIA_HELPER = Path("/usr/local/libexec/02os-login-media-helper")
+
+
+def read_login_media(login_dir=DEFAULT_LOGIN_MEDIA_DIR):
+    """Read the admin-published GDM login-screen media safely without following symlinks."""
+    root = Path(login_dir)
+    if root.is_symlink() or not root.is_dir():
+        return "", None
+    active = root / "active"
+    if active.is_symlink() or not active.is_file():
+        return "", None
+    try:
+        name = active.read_text(encoding="utf-8").strip()
+    except OSError:
+        return "", None
+    path = lock_media_path(root, name)
+    if path is None:
+        return "", None
+    return name, path
+
+
+def apply_login_media(source_path, helper_path=LOGIN_MEDIA_HELPER, use_pkexec=True):
+    """Publish a normalized image/video to the GDM login screen or clear back to black."""
+    helper = Path(helper_path)
+    if not helper.is_file():
+        return False, "Login screen helper is not installed on this system."
+    cmd = [str(helper), "set", str(source_path)] if source_path else [str(helper), "clear"]
+    if use_pkexec and os.geteuid() != 0:
+        if not shutil.which("pkexec"):
+            return False, "Install polkit (pkexec) to update the login screen."
+        cmd = ["pkexec", *cmd]
+    try:
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=60, check=False)
+    except (OSError, subprocess.SubprocessError) as exc:
+        return False, f"Could not update the login screen: {exc}"
+    if proc.returncode == 0:
+        return True, ""
+    if proc.returncode in (126, 127) and use_pkexec:
+        return False, "Administrator approval was cancelled."
+    for stream in (proc.stderr, proc.stdout):
+        text = (stream or "").strip()
+        if not text:
+            continue
+        try:
+            payload = json.loads(text.splitlines()[-1])
+            if isinstance(payload, dict) and payload.get("error"):
+                return False, str(payload["error"])
+        except Exception:
+            pass
+    return False, "Could not update the login screen."
 
 
 def lock_media_path(root, name):
@@ -743,10 +794,25 @@ APP_CSS = """
     color: white;
     border-radius: 14px;
 }
-.lock-preview label {
+.lock-preview label.lock-preview-clock {
     font-weight: 700;
     font-size: 38px;
     text-shadow: 0 1px 6px rgba(0, 0, 0, 0.55);
+}
+.login-preview-pill {
+    background-color: rgba(20, 26, 36, 0.72);
+    border: 1px solid rgba(0, 186, 243, 0.85);
+    border-radius: 10px;
+    padding: 5px 18px;
+    color: #ffffff;
+    font-size: 13px;
+    font-weight: 700;
+}
+.login-preview-mark {
+    color: #00baf3;
+    font-size: 18px;
+    font-weight: 800;
+    margin-bottom: 10px;
 }
 
 .o2-sidebar {
@@ -1077,6 +1143,8 @@ def launch_gui(data_dir=None, config_dir=None):
             self._s_session = open_schema(SCHEMA_SESSION)
             self._s_lock = open_schema(SCHEMA_LOCK)
             self._lock_dir = Path(GLib.get_user_data_dir()) / "02os" / "lock-screen"
+            self._login_dir = DEFAULT_LOGIN_MEDIA_DIR
+            self._preview_target = "lock"
             self._lock_stream = None
             self._closed = False
 
@@ -1253,7 +1321,21 @@ def launch_gui(data_dir=None, config_dir=None):
 
         def _build_lock_page(self):
             page = Adw.PreferencesPage()
-            preview = make_group("Lock Screen", "Your wallpaper and sign-in screen stay separate.")
+            preview = make_group(
+                "Lock & Login Screen",
+                "Customize your Super+L lock screen and the sign-in screen shown right after boot.",
+            )
+            mode_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=0)
+            mode_box.add_css_class("linked")
+            mode_box.set_valign(Gtk.Align.CENTER)
+            self._preview_lock_btn = Gtk.ToggleButton(label="Lock Screen", active=True)
+            self._preview_login_btn = Gtk.ToggleButton(label="Login Screen", group=self._preview_lock_btn)
+            self._preview_lock_btn.connect("toggled", self._on_preview_target_toggled, "lock")
+            self._preview_login_btn.connect("toggled", self._on_preview_target_toggled, "login")
+            mode_box.append(self._preview_lock_btn)
+            mode_box.append(self._preview_login_btn)
+            preview.set_header_suffix(mode_box)
+
             frame = Gtk.AspectFrame(ratio=16 / 9, obey_child=False, height_request=170)
             canvas = Gtk.Overlay(overflow=Gtk.Overflow.HIDDEN)
             canvas.add_css_class("lock-preview")
@@ -1262,12 +1344,30 @@ def launch_gui(data_dir=None, config_dir=None):
             self._lock_picture = Gtk.Picture(content_fit=Gtk.ContentFit.COVER, opacity=0.74)
             canvas.add_overlay(self._lock_picture)
             self._lock_clock = Gtk.Label(halign=Gtk.Align.CENTER, valign=Gtk.Align.CENTER)
+            self._lock_clock.add_css_class("lock-preview-clock")
             canvas.add_overlay(self._lock_clock)
+
+            self._login_overlay = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
+            self._login_overlay.set_halign(Gtk.Align.FILL)
+            self._login_overlay.set_valign(Gtk.Align.FILL)
+            self._login_overlay.set_visible(False)
+            top_spacer = Gtk.Box(vexpand=True)
+            pill = Gtk.Label(label=os.environ.get("USER", "User"), halign=Gtk.Align.CENTER)
+            pill.add_css_class("login-preview-pill")
+            bot_spacer = Gtk.Box(vexpand=True)
+            mark = Gtk.Label(label="02", halign=Gtk.Align.CENTER)
+            mark.add_css_class("login-preview-mark")
+            self._login_overlay.append(top_spacer)
+            self._login_overlay.append(pill)
+            self._login_overlay.append(bot_spacer)
+            self._login_overlay.append(mark)
+            canvas.add_overlay(self._login_overlay)
+
             frame.set_child(canvas)
             preview.add(frame)
             page.add(preview)
 
-            self._lock_options = make_group("Background")
+            self._lock_options = make_group("Lock Screen (Super+L)")
             self._lock_spinner = Gtk.Spinner()
             self._lock_options.set_header_suffix(self._lock_spinner)
             for kind, title, subtitle, icon in (
@@ -1278,7 +1378,7 @@ def launch_gui(data_dir=None, config_dir=None):
                 row.add_prefix(Gtk.Image(icon_name=icon))
                 button = Gtk.Button(label="Choose…", valign=Gtk.Align.CENTER)
                 button.set_tooltip_text(f"Choose {title.lower()} for the lock screen")
-                button.connect("clicked", self._choose_lock_media, kind)
+                button.connect("clicked", self._choose_lock_media, kind, "lock")
                 row.add_suffix(button)
                 row.set_activatable_widget(button)
                 self._lock_options.add(row)
@@ -1291,12 +1391,58 @@ def launch_gui(data_dir=None, config_dir=None):
             self._lock_options.add(black)
             page.add(self._lock_options)
 
+            self._login_options = make_group(
+                "Login Screen (After Boot)",
+                "Shown right after boot before sign-in · Visible to anyone turning on this PC · Uses administrator approval.",
+            )
+            self._login_spinner = Gtk.Spinner()
+            self._login_options.set_header_suffix(self._login_spinner)
+
+            match_row = Adw.ActionRow(
+                title="Same as Lock Screen",
+                subtitle="Publish your current lock screen image or video to the boot login screen",
+            )
+            match_row.add_prefix(Gtk.Image(icon_name="object-select-symbolic"))
+            self._login_match_btn = Gtk.Button(label="Apply to Login", valign=Gtk.Align.CENTER)
+            self._login_match_btn.connect("clicked", self._on_match_lock_to_login)
+            match_row.add_suffix(self._login_match_btn)
+            match_row.set_activatable_widget(self._login_match_btn)
+            self._login_options.add(match_row)
+
+            for kind, title, subtitle, icon in (
+                ("image", "Image", LOCK_MEDIA["image"][0], "image-x-generic-symbolic"),
+                ("video", "Video", "Up to 20 seconds · Loops without sound", "video-x-generic-symbolic"),
+            ):
+                row = Adw.ActionRow(title=title, subtitle=subtitle)
+                row.add_prefix(Gtk.Image(icon_name=icon))
+                button = Gtk.Button(label="Choose…", valign=Gtk.Align.CENTER)
+                button.set_tooltip_text(f"Choose {title.lower()} for the login screen")
+                button.connect("clicked", self._choose_lock_media, kind, "login")
+                row.add_suffix(button)
+                row.set_activatable_widget(button)
+                self._login_options.add(row)
+
+            login_black = Adw.ActionRow(title="Solid Black", subtitle="Default boot login screen")
+            login_black.add_prefix(Gtk.Image(icon_name="system-lock-screen-symbolic"))
+            self._login_reset = Gtk.Button(label="Use Black", valign=Gtk.Align.CENTER)
+            self._login_reset.connect("clicked", lambda _btn: self._run_login_media_update(None))
+            login_black.add_suffix(self._login_reset)
+            login_black.set_activatable_widget(self._login_reset)
+            self._login_options.add(login_black)
+            page.add(self._login_options)
+
             if self._s_lock:
                 handler = self._s_lock.connect("changed::media", lambda *_: self._refresh_lock_preview())
                 self._settings_signals.append((self._s_lock, handler))
             self._lock_picture.connect("map", lambda *_: self._refresh_lock_preview())
             self._lock_picture.connect("unmap", lambda *_: self._stop_lock_preview())
             return page
+
+        def _on_preview_target_toggled(self, button, target):
+            if not button.get_active():
+                return
+            self._preview_target = target
+            self._refresh_lock_preview()
 
         def _sync_lock_controls(self):
             warning = ""
@@ -1313,6 +1459,15 @@ def launch_gui(data_dir=None, config_dir=None):
             self._lock_options.set_description(warning)
             self._lock_options.set_sensitive(not warning and not self._lock_spinner.get_spinning())
 
+            helper_ok = LOGIN_MEDIA_HELPER.is_file()
+            login_warn = (
+                "Shown right after boot before sign-in · Visible to anyone turning on this PC · Uses administrator approval."
+                if helper_ok
+                else "Install 02os-login-media-helper to customize the boot login screen."
+            )
+            self._login_options.set_description(login_warn)
+            self._login_options.set_sensitive(helper_ok and not self._login_spinner.get_spinning())
+
         def _stop_lock_preview(self):
             if self._lock_stream:
                 self._lock_stream.pause()
@@ -1322,27 +1477,45 @@ def launch_gui(data_dir=None, config_dir=None):
 
         def _refresh_lock_preview(self):
             self._stop_lock_preview()
+            lock_name = self._s_lock.get_string("media") if self._s_lock else ""
+            lock_path = lock_media_path(self._lock_dir, lock_name)
+            login_name, login_path = read_login_media(self._login_dir)
+
+            self._lock_reset.set_sensitive(bool(lock_name))
+            self._login_reset.set_sensitive(bool(login_name))
+            self._login_match_btn.set_sensitive(lock_path is not None)
+
+            lock_status = (
+                "Solid Black" if not lock_name else
+                ("File unavailable · Solid Black" if lock_path is None else ("Image" if lock_path.suffix == ".png" else "Video"))
+            )
+            login_status = (
+                "Solid Black" if login_path is None else ("Image" if login_path.suffix == ".png" else "Video")
+            )
+            self._lock_options.set_title(f"Lock Screen (Super+L) · {lock_status}")
+            self._login_options.set_title(f"Login Screen (After Boot) · {login_status}")
+
             if not self._lock_picture.get_mapped():
                 return
-            self._lock_clock.set_label(GLib.DateTime.new_now_local().format("%H:%M"))
-            name = self._s_lock.get_string("media") if self._s_lock else ""
-            path = lock_media_path(self._lock_dir, name)
-            self._lock_reset.set_sensitive(bool(name))
-            if path is None:
-                status = "Solid Black" if not name else "File unavailable · Solid Black"
-            elif path.suffix == ".png":
-                self._lock_picture.set_filename(str(path))
-                status = "Image"
+            is_login = self._preview_target == "login"
+            self._lock_clock.set_visible(not is_login)
+            self._login_overlay.set_visible(is_login)
+            if not is_login:
+                self._lock_clock.set_label(GLib.DateTime.new_now_local().format("%H:%M"))
+
+            active_path = login_path if is_login else lock_path
+            if active_path is None:
+                return
+            if active_path.suffix == ".png":
+                self._lock_picture.set_filename(str(active_path))
             else:
-                self._lock_stream = Gtk.MediaFile.new_for_filename(str(path))
+                self._lock_stream = Gtk.MediaFile.new_for_filename(str(active_path))
                 self._lock_stream.set_muted(True)
                 self._lock_stream.set_loop(True)
                 self._lock_picture.set_paintable(self._lock_stream)
                 self._lock_stream.play()
-                status = "Video"
-            self._lock_options.set_title(f"Background · {status}")
 
-        def _choose_lock_media(self, _button, kind):
+        def _choose_lock_media(self, _button, kind, target="lock"):
             label, suffixes, _ = LOCK_MEDIA[kind]
             file_filter = Gtk.FileFilter()
             file_filter.set_name(label)
@@ -1350,10 +1523,12 @@ def launch_gui(data_dir=None, config_dir=None):
                 file_filter.add_suffix(suffix)
             filters = Gio.ListStore.new(Gtk.FileFilter)
             filters.append(file_filter)
-            dialog = Gtk.FileDialog(title=f"Choose a lock screen {kind}", filters=filters)
-            dialog.open(self, None, self._lock_file_chosen, kind)
+            screen_label = "login screen" if target == "login" else "lock screen"
+            dialog = Gtk.FileDialog(title=f"Choose a {screen_label} {kind}", filters=filters)
+            dialog.open(self, None, self._lock_file_chosen, (kind, target))
 
-        def _lock_file_chosen(self, dialog, result, kind):
+        def _lock_file_chosen(self, dialog, result, payload):
+            kind, target = payload
             try:
                 source = dialog.open_finish(result).get_path()
             except GLib.Error as error:
@@ -1363,6 +1538,33 @@ def launch_gui(data_dir=None, config_dir=None):
             if not source:
                 self._toast("Choose a file stored on this computer.")
                 return
+
+            if target == "login":
+                self._login_spinner.start()
+                self._login_options.set_sensitive(False)
+
+                def prepare_and_publish():
+                    staging = self._lock_dir / ".login-staging"
+                    staged_path = None
+                    try:
+                        name = prepare_lock_media(source, kind, staging)
+                        staged_path = staging / name
+                        ok, err = apply_login_media(staged_path)
+                    except (ValueError, OSError) as error:
+                        ok = False
+                        err = str(error) if isinstance(error, ValueError) else "Could not prepare this file."
+                    finally:
+                        if staged_path is not None:
+                            staged_path.unlink(missing_ok=True)
+                        try:
+                            staging.rmdir()
+                        except OSError:
+                            pass
+                    GLib.idle_add(self._finish_login_media_update, ok, err, False)
+
+                threading.Thread(target=prepare_and_publish, daemon=True).start()
+                return
+
             self._lock_spinner.start()
             self._lock_options.set_sensitive(False)
 
@@ -1377,6 +1579,38 @@ def launch_gui(data_dir=None, config_dir=None):
 
             threading.Thread(target=prepare, daemon=True).start()
 
+        def _on_match_lock_to_login(self, _button):
+            lock_name = self._s_lock.get_string("media") if self._s_lock else ""
+            lock_path = lock_media_path(self._lock_dir, lock_name)
+            if lock_path is None:
+                self._toast("Choose a lock screen image or video first.")
+                return
+            self._run_login_media_update(lock_path)
+
+        def _run_login_media_update(self, source_path):
+            self._login_spinner.start()
+            self._login_options.set_sensitive(False)
+            cleared = source_path is None
+
+            def worker():
+                ok, err = apply_login_media(source_path)
+                GLib.idle_add(self._finish_login_media_update, ok, err, cleared)
+
+            threading.Thread(target=worker, daemon=True).start()
+
+        def _finish_login_media_update(self, ok, error, cleared):
+            if self._closed:
+                return GLib.SOURCE_REMOVE
+            self._login_spinner.stop()
+            self._sync_lock_controls()
+            if ok:
+                self._preview_login_btn.set_active(True)
+                self._refresh_lock_preview()
+                self._toast("Restored solid black on login screen" if cleared else "Login screen updated")
+            else:
+                self._toast(error or "Could not update the login screen.")
+            return GLib.SOURCE_REMOVE
+
         def _apply_lock_media(self, name, error=None):
             if self._closed:
                 if name:
@@ -1387,6 +1621,7 @@ def launch_gui(data_dir=None, config_dir=None):
             if error:
                 self._toast(error)
             elif save_lock_media(self._s_lock, self._lock_dir, name):
+                self._refresh_lock_preview()
                 self._toast("Lock screen updated" if name else "Restored solid black")
             else:
                 self._toast("Could not update your lock screen.")
