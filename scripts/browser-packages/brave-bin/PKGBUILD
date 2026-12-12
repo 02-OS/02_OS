@@ -35,11 +35,11 @@ package() {
   [[ -f ${vendor}/usr/share/applications/brave-browser.desktop ]]
   install -dm755 "${pkgdir}/opt/brave.com" "${pkgdir}/usr/bin" \
     "${pkgdir}/usr/share/applications" "${pkgdir}/usr/share/icons"
-  cp -a "${vendor}/opt/brave.com/brave" "${pkgdir}/opt/brave.com/"
+  cp -a --no-preserve=ownership "${vendor}/opt/brave.com/brave" "${pkgdir}/opt/brave.com/"
   install -m644 "${vendor}/usr/share/applications/brave-browser.desktop" \
     "${pkgdir}/usr/share/applications/"
   if [[ -d ${vendor}/usr/share/icons/hicolor ]]; then
-    cp -a "${vendor}/usr/share/icons/hicolor" "${pkgdir}/usr/share/icons/"
+    cp -a --no-preserve=ownership "${vendor}/usr/share/icons/hicolor" "${pkgdir}/usr/share/icons/"
   fi
   local logo size icon_count=0
   for logo in "${vendor}/opt/brave.com/brave"/product_logo_*.png; do

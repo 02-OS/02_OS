@@ -64,7 +64,7 @@ package() {
         usr/share/gnome-shell/extensions/{02-zero-portal,02-index-phase,02-agent-status,02-shell-theme,02-panel-layout,02-snap-layout,02-lock-screen}@02os; do
         install -d "$pkgdir/$path"
         # Input is a clean Git archive. Generated caches are recreated below.
-        cp -a "$overlay/$path/." "$pkgdir/$path/"
+        cp -a --no-preserve=ownership "$overlay/$path/." "$pkgdir/$path/"
     done
     find "$pkgdir/usr/share" -type f \( -name gschemas.compiled -o -name icon-theme.cache \) -delete
     for dir in "$pkgdir/usr/share/gnome-shell/extensions/"*@02os/schemas; do

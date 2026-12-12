@@ -35,11 +35,11 @@ package() {
   [[ -f ${vendor}/usr/share/applications/google-chrome.desktop ]]
   install -dm755 "${pkgdir}/opt/google" "${pkgdir}/usr/bin" \
     "${pkgdir}/usr/share/applications" "${pkgdir}/usr/share/icons"
-  cp -a "${vendor}/opt/google/chrome" "${pkgdir}/opt/google/"
+  cp -a --no-preserve=ownership "${vendor}/opt/google/chrome" "${pkgdir}/opt/google/"
   install -m644 "${vendor}/usr/share/applications/google-chrome.desktop" \
     "${pkgdir}/usr/share/applications/"
   if [[ -d ${vendor}/usr/share/icons/hicolor ]]; then
-    cp -a "${vendor}/usr/share/icons/hicolor" "${pkgdir}/usr/share/icons/"
+    cp -a --no-preserve=ownership "${vendor}/usr/share/icons/hicolor" "${pkgdir}/usr/share/icons/"
   fi
   local logo size icon_count=0
   for logo in "${vendor}/opt/google/chrome"/product_logo_*.png; do
