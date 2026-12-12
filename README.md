@@ -184,7 +184,7 @@ Pop Shell's conflicting Super+L focus alias is disabled, including after extensi
 │   ├── pacman.conf
 │   └── airootfs/              # Live filesystem overlay:
 │       ├── etc/dconf/         # Desktop defaults and keybindings
-│       ├── etc/gdm/           # Native GNOME login screen; live autologin disabled
+│       ├── etc/gdm/           # Native GNOME login screen; live autologin enabled into unprivileged live user
 │       ├── etc/skel/          # User default profile and GTK settings
 │       ├── etc/systemd/user/  # Enabled user services (02-agentd.service)
 │       ├── etc/sysusers.d/    # Declarative live user creation
