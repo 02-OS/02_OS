@@ -234,6 +234,10 @@ class Plugin:
         ):
             return
         installation.arch_chroot(f"plymouth-set-default-theme {PLYMOUTH_THEME}")
+        # Upstream plymouth-set-default-theme invokes `sed -ie`, leaving a stray plymouthd.confe backup.
+        plymouth_backup = target_root / "etc/plymouth/plymouthd.confe"
+        if plymouth_backup.is_file() and not plymouth_backup.is_symlink():
+            plymouth_backup.unlink()
         # Strip any UKI --splash bitmap (including splash-arch.bmp) so systemd-stub
         # never paints a rectangular early box or duplicates Plymouth 02-zero-portal.
         installation.arch_chroot("/usr/local/bin/02os-apply-boot-splash")

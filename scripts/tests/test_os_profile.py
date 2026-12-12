@@ -2,6 +2,8 @@
 import ast
 import configparser
 import fnmatch
+import importlib.machinery
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -9,6 +11,7 @@ import re
 import select
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 import xml.etree.ElementTree as ET
@@ -1079,6 +1082,65 @@ class OSProfileTests(unittest.TestCase):
         line = proc.stdout.readline()
         self.assertTrue(line, "pop-launcher closed stdout")
         return json.loads(line)
+
+    def test_provisioner_and_pkgbuilds_do_not_preserve_source_ownership(self):
+        checked = [
+            OVERLAY / "usr/local/bin/02os-provision",
+            ROOT / "packages/02os-desktop/PKGBUILD",
+            ROOT / "scripts/browser-packages/google-chrome/PKGBUILD",
+            ROOT / "scripts/browser-packages/brave-bin/PKGBUILD",
+        ]
+        for path in checked:
+            text = path.read_text(encoding="utf-8")
+            for lineno, line in enumerate(text.splitlines(), 1):
+                stripped = line.strip()
+                if stripped.startswith("#"):
+                    continue
+                if re.search(r"\bcp\s+-[a-zA-Z]*a", stripped):
+                    self.assertIn(
+                        "--no-preserve=ownership",
+                        stripped,
+                        f"{path.relative_to(ROOT)}:{lineno} uses cp -a without --no-preserve=ownership: {stripped}",
+                    )
+
+    def test_check_installed_session_enforces_ownership_and_safe_modes(self):
+        script = OVERLAY / "usr/local/bin/02os-check-installed-session"
+        loader = importlib.machinery.SourceFileLoader("o2os_check_installed_ownership", str(script))
+        spec = importlib.util.spec_from_loader(loader.name, loader)
+        mod = importlib.util.module_from_spec(spec)
+        loader.exec_module(mod)
+        with tempfile.TemporaryDirectory(prefix="02os-ownership-check-") as tmp:
+            root = Path(tmp)
+            helper = root / "usr/local/libexec/02os-login-media-helper"
+            helper.parent.mkdir(parents=True)
+            helper.write_text("#!/usr/bin/env python3\n", encoding="utf-8")
+            helper.chmod(0o755)
+            hook = root / "usr/share/libalpm/hooks/50-02os-boot-splash.hook"
+            hook.parent.mkdir(parents=True)
+            hook.write_text("[Trigger]\n", encoding="utf-8")
+            hook.chmod(0o644)
+
+            # Safe non-writable modes pass when root ownership is not enforced on a temp dir.
+            mod.check_ownership(root, require_root=False, enforce_modes=True)
+
+            # Group/world-writable critical file fails closed.
+            hook.chmod(0o664)
+            with self.assertRaisesRegex(ValueError, "group/world-writable"):
+                mod.check_ownership(root, require_root=False, enforce_modes=True)
+            hook.chmod(0o644)
+
+            # Non-root ownership fails closed when require_root=True (when running unprivileged).
+            if os.geteuid() != 0:
+                with self.assertRaisesRegex(ValueError, "non-root ownership"):
+                    mod.check_ownership(root, require_root=True)
+                proc = subprocess.run(
+                    [sys.executable, str(script), "--ownership-only", "--require-root-ownership", str(root)],
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                self.assertNotEqual(proc.returncode, 0)
+                self.assertIn("non-root ownership", proc.stderr)
 
 
 if __name__ == "__main__":

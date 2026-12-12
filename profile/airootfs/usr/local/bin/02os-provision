@@ -2,6 +2,7 @@
 # Copy the 02_OS allowlist from the live overlay into an installed system.
 # Shared branding is included; live-only login setup, sudoers, sshd and users are not.
 set -euo pipefail
+umask 022
 
 usage() {
   echo "Usage: 02os-provision [--browser-payload|--packaged] TARGET" >&2
@@ -293,8 +294,12 @@ copy_entry() {
         copy_entry "${rel}/${entry##*/}"
       done < <(find "${src}" -mindepth 1 -maxdepth 1 -print0)
     else
-      cp -a -- "${src}/." "${dest}/"
+      cp -a --no-preserve=ownership -- "${src}/." "${dest}/"
     fi
+    if [[ "$(id -u)" -eq 0 ]]; then
+      chown -hR 0:0 -- "${dest}"
+    fi
+    find "${dest}" ! -type l -exec chmod go-w -- {} +
   else
     mkdir -p -- "$(dirname -- "${dest}")"
     if [[ -L "${src}" ]]; then
@@ -302,7 +307,10 @@ copy_entry() {
         echo "ERROR: refusing to replace directory with symlink: ${dest}" >&2
         return 1
       fi
-      cp -a --remove-destination -- "${src}" "${dest}"
+      cp -a --no-preserve=ownership --remove-destination -- "${src}" "${dest}"
+      if [[ "$(id -u)" -eq 0 ]]; then
+        chown -h 0:0 -- "${dest}"
+      fi
     elif [[ "${rel}" == "etc/os-release" ]]; then
       # The base system ships /etc/os-release as a symlink to its vendor file.
       # Replace both paths so neither one still names another operating system.
@@ -310,10 +318,20 @@ copy_entry() {
       [[ ! -d "${dest}" ]] || { echo "ERROR: ${dest} is a directory" >&2; return 1; }
       [[ ! -d "${vendor}" ]] || { echo "ERROR: ${vendor} is a directory" >&2; return 1; }
       mkdir -p -- "$(dirname -- "${vendor}")"
-      cp -a --remove-destination -- "${src}" "${dest}"
-      cp -a --remove-destination -- "${src}" "${vendor}"
+      cp -a --no-preserve=ownership --remove-destination -- "${src}" "${dest}"
+      cp -a --no-preserve=ownership --remove-destination -- "${src}" "${vendor}"
+      if [[ "$(id -u)" -eq 0 ]]; then
+        chown -h 0:0 -- "${dest}" "${vendor}"
+      fi
+      chmod go-w -- "${dest}" "${vendor}"
     else
-      cp -a -- "${src}" "${dest}"
+      cp -a --no-preserve=ownership -- "${src}" "${dest}"
+      if [[ "$(id -u)" -eq 0 ]]; then
+        chown -h 0:0 -- "${dest}"
+      fi
+      if [[ ! -L "${dest}" ]]; then
+        chmod go-w -- "${dest}"
+      fi
     fi
   fi
 }

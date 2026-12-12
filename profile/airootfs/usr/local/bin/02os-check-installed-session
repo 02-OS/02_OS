@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Check the installed appearance, boot splash, firmware plugin, and launcher."""
 import argparse
+import os
 from pathlib import Path
+import stat
 import sys
 
 
@@ -11,6 +13,40 @@ ARCH_SPLASH = "splash-arch.bmp"
 DOCK = "org/gnome/shell/extensions/dash-to-dock"
 WM = "org/gnome/desktop/wm/preferences"
 INTERFACE = "org/gnome/desktop/interface"
+
+CRITICAL_SYSTEM_FILES = (
+    "usr/local/libexec/02os-login-media-helper",
+    "usr/share/polkit-1/actions/xyz.o2os.LoginScreenMedia.policy",
+    "usr/share/libalpm/hooks/50-02os-boot-splash.hook",
+    "usr/share/libalpm/hooks/95-02os-boot-splash-new-kernel.hook",
+    "usr/local/bin/02os-appearance",
+    "usr/local/bin/02os-apply-boot-splash",
+    "usr/local/bin/02os-configure-boot-loader",
+    "usr/local/bin/02os-oobe",
+    "usr/local/bin/02os-check-desktop",
+    "usr/local/bin/02os-check-installed-session",
+    "usr/local/bin/pop-launcher",
+    "etc/sysctl.d/99-02os-security.conf",
+    "etc/dconf/profile/user",
+    "etc/dconf/profile/gdm",
+    "etc/dconf/db/local.d/00-02os",
+    "etc/dconf/db/local.d/10-variant",
+    "etc/dconf/db/gdm.d/00-02os-branding",
+    "etc/plymouth/plymouthd.conf",
+    "usr/lib/tmpfiles.d/02os-zero-portal.conf",
+    "usr/lib/02-agent/prepare-storage.sh",
+    "usr/lib/systemd/user-generators/02-agent-storage",
+    "usr/lib/systemd/user/02-agentd.service",
+)
+
+CRITICAL_LEAF_DIRS = (
+    "usr/share/gnome-shell/extensions/02-lock-screen@02os",
+    "usr/share/gnome-shell/extensions/02-shell-theme@02os",
+    "usr/share/gnome-shell/extensions/02-zero-portal@02os",
+    "usr/local/lib/02os-oobe",
+    "usr/share/02os/appearance",
+    "usr/share/plymouth/themes/02-zero-portal",
+)
 
 
 def parse_keyfile(text):
@@ -235,7 +271,53 @@ def check_launcher(root):
     return "launcher-ready"
 
 
-def check_security(root):
+def check_ownership(root, *, require_root=None, enforce_modes=None):
+    root = Path(root)
+    is_live_root = root.resolve() == Path("/")
+    enforce_root = is_live_root if require_root is None else bool(require_root)
+    check_modes = (is_live_root or enforce_root) if enforce_modes is None else bool(enforce_modes)
+    if not enforce_root and not check_modes:
+        return "ownership-skipped-temp-root"
+
+    def _inspect(path, rel_label):
+        try:
+            st = os.lstat(path)
+        except FileNotFoundError:
+            return
+        if enforce_root and (st.st_uid != 0 or st.st_gid != 0):
+            raise ValueError(
+                f"non-root ownership ({st.st_uid}:{st.st_gid}) on system path: {rel_label}"
+            )
+        if check_modes and not stat.S_ISLNK(st.st_mode):
+            mode = stat.S_IMODE(st.st_mode)
+            if mode & 0o022:
+                raise ValueError(
+                    f"group/world-writable permissions ({oct(mode)}) on system path: {rel_label}"
+                )
+            if mode & 0o6000:
+                raise ValueError(
+                    f"unexpected setuid/setgid permissions ({oct(mode)}) on system path: {rel_label}"
+                )
+
+    for rel in CRITICAL_SYSTEM_FILES:
+        _inspect(root / rel, rel)
+
+    for rel_dir in CRITICAL_LEAF_DIRS:
+        base = root / rel_dir
+        if not base.exists() and not base.is_symlink():
+            continue
+        _inspect(base, rel_dir)
+        if base.is_dir() and not base.is_symlink():
+            for dirpath, dirnames, filenames in os.walk(base, followlinks=False):
+                dp = Path(dirpath)
+                for name in sorted(dirnames) + sorted(filenames):
+                    child = dp / name
+                    _inspect(child, str(child.relative_to(root)))
+    return "ownership-verified"
+
+
+def check_security(root, *, require_root=None):
+    check_ownership(root, require_root=require_root)
     sysctl_path = root / "etc/sysctl.d/99-02os-security.conf"
     if not sysctl_path.is_file() or sysctl_path.is_symlink():
         raise ValueError("missing security sysctl baseline: etc/sysctl.d/99-02os-security.conf")
@@ -294,23 +376,41 @@ def check_security(root):
     return "security-hardened"
 
 
-def check(root):
+def check(root, *, require_root=None):
     root = Path(root)
     return {
         "appearance": check_appearance(root),
         "boot": check_boot_splash(root),
         "firmware": check_firmware(root),
         "launcher": check_launcher(root),
-        "security": check_security(root),
+        "security": check_security(root, require_root=require_root),
     }
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("root", nargs="?", type=Path, default=Path("/"))
+    parser.add_argument(
+        "--require-root-ownership",
+        action="store_true",
+        help="Enforce root:root (0:0) ownership on critical system paths even for non-/ test roots.",
+    )
+    parser.add_argument(
+        "--ownership-only",
+        action="store_true",
+        help="Run only the ownership and permission audit on critical system paths.",
+    )
     args = parser.parse_args()
     try:
-        result = check(args.root)
+        if args.ownership_only:
+            status = check_ownership(
+                args.root,
+                require_root=True if args.require_root_ownership else None,
+                enforce_modes=True,
+            )
+            print(f"ownership: {status}")
+            return 0
+        result = check(args.root, require_root=True if args.require_root_ownership else None)
     except (OSError, ValueError) as error:
         print(f"02os-check-installed-session: {error}", file=sys.stderr)
         return 1
