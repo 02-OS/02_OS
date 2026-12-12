@@ -85,7 +85,7 @@ def check_appearance(root):
         if defaults["org/gnome/desktop/wm/keybindings"].get("toggle-maximized") == "['<Super>Up']":
             raise ValueError("variant file reintroduced Super+Up maximize")
     enabled_exts = defaults.get("org/gnome/shell", {}).get("enabled-extensions", "")
-    for ext_uuid in ("02-shell-theme@02os", "02-panel-layout@02os", "02-snap-layout@02os"):
+    for ext_uuid in ("02-shell-theme@02os", "02-panel-layout@02os", "02-snap-layout@02os", "02-lock-screen@02os"):
         if f"'{ext_uuid}'" not in enabled_exts:
             raise ValueError(f"{ext_uuid} is not enabled in dconf defaults")
     if defaults.get("org/gnome/shell", {}).get("welcome-dialog-last-shown-version") != "'99.0'":

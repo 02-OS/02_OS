@@ -10,8 +10,11 @@ brightnessctl
 capitaine-cursors
 dosfstools
 exfatprogs
+ffmpeg
 fwupd
 git
+gst-plugins-base
+gst-plugins-good
 gtk4
 inter-font
 iw

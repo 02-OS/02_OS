@@ -89,5 +89,11 @@ file_permissions=(
   ["/usr/share/gnome-shell/extensions/02-snap-layout@02os/stylesheet.css"]="0:0:644"
   ["/usr/share/gnome-shell/extensions/02-snap-layout@02os/schemas"]="0:0:755"
   ["/usr/share/gnome-shell/extensions/02-snap-layout@02os/schemas/org.gnome.shell.extensions.o2os-snap.gschema.xml"]="0:0:644"
-  ["/usr/share/backgrounds/02os/portal-halo.png"]="0:0:644"
+  ["/usr/share/gnome-shell/extensions/02-lock-screen@02os"]="0:0:755"
+  ["/usr/share/gnome-shell/extensions/02-lock-screen@02os/extension.js"]="0:0:644"
+  ["/usr/share/gnome-shell/extensions/02-lock-screen@02os/background.js"]="0:0:644"
+  ["/usr/share/gnome-shell/extensions/02-lock-screen@02os/player.js"]="0:0:644"
+  ["/usr/share/gnome-shell/extensions/02-lock-screen@02os/metadata.json"]="0:0:644"
+  ["/usr/share/gnome-shell/extensions/02-lock-screen@02os/schemas"]="0:0:755"
+  ["/usr/share/gnome-shell/extensions/02-lock-screen@02os/schemas/org.gnome.shell.extensions.o2os-lock-screen.gschema.xml"]="0:0:644"
 )

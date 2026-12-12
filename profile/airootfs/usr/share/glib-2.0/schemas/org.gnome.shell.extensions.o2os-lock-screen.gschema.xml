@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<schemalist>
+  <schema id="org.gnome.shell.extensions.o2os-lock-screen" path="/org/gnome/shell/extensions/o2os-lock-screen/">
+    <key name="media" type="s">
+      <default>''</default>
+      <summary>Lock screen background</summary>
+      <description>Filename of a private image or silent clip prepared by 02 Appearance. An empty value selects solid black.</description>
+    </key>
+  </schema>
+</schemalist>

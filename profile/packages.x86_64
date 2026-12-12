@@ -119,6 +119,9 @@ git
 google-chrome
 python
 python-gobject
+ffmpeg
+gst-plugins-base
+gst-plugins-good
 sqlite
 
 # GNOME (default session, Pop-style floating desktop)

@@ -1,12 +1,7 @@
-/* Loaded only in this extension's GDM session mode. Authentication, focus,
- * accessibility and system controls stay GNOME's. The field is the desktop
- * wallpaper under a dark veil; St covers the image when no position is set.
- */
+/* GDM never displays personal desktop or lock-screen media. */
 #lockDialogGroup {
-    background-color: #091018;
-    background-image: url("file:///usr/share/backgrounds/02os/portal-halo.png");
-    background-size: cover;
-    background-repeat: no-repeat;
+    background-color: #000000;
+    background-image: none;
 }
 
 #panel.login-screen {

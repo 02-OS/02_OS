@@ -547,7 +547,8 @@ class OSProfileTests(unittest.TestCase):
             ):
                 self.assertEqual((target / rel).read_bytes(), (OVERLAY / rel).read_bytes(), rel)
             self.assertEqual((target / "etc/dconf/db/gdm").read_bytes(), b"gdm-db")
-            self.assertEqual((target / "usr/share/backgrounds/02os/desktop.jpg").read_text(), "jpg")
+            self.assertFalse((target / "usr/share/backgrounds/02os/desktop.jpg").exists())
+            self.assertTrue((target / "usr/share/gnome-shell/extensions/02-lock-screen@02os/player.js").is_file())
             self.assertEqual((target / "usr/share/plymouth/themes/02-zero-portal/02-zero-portal.plymouth").read_text(), "theme")
             self.assertEqual((target / "etc/plymouth/plymouthd.conf").read_text(), "[Daemon]\nTheme=02-zero-portal\n")
             self.assertFalse((target / "etc/mkinitcpio.conf.d/archiso.conf").exists())
@@ -918,16 +919,17 @@ class OSProfileTests(unittest.TestCase):
             "usr/share/glib-2.0/schemas/org.gnome.shell.extensions.02-agent-status.gschema.xml",
             "usr/share/glib-2.0/schemas/org.gnome.shell.extensions.o2os-layout.gschema.xml",
             "usr/share/glib-2.0/schemas/org.gnome.shell.extensions.o2os-snap.gschema.xml",
+            "usr/share/glib-2.0/schemas/org.gnome.shell.extensions.o2os-lock-screen.gschema.xml",
             "usr/local/bin/02os-check-installed-session",
             "usr/share/libalpm/hooks/50-02os-boot-splash.hook",
             "usr/share/libalpm/hooks/95-02os-boot-splash-new-kernel.hook",
-            "usr/share/gnome-background-properties/02os.xml",
         ):
             destination = source / rel
             destination.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(OVERLAY / rel, destination)
         for rel_dir in (
             "usr/share/gnome-shell/extensions/02-shell-theme@02os",
+            "usr/share/gnome-shell/extensions/02-lock-screen@02os",
             "usr/share/gnome-shell/extensions/02-panel-layout@02os",
             "usr/share/gnome-shell/extensions/02-snap-layout@02os",
             "usr/local/lib/02os-oobe",

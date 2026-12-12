@@ -17,14 +17,6 @@ from PIL import Image
 
 ROOT = Path(__file__).resolve().parent
 DEFAULT_SPEC = ROOT / "portal-spec.json"
-DEFAULT_OUTPUT = ROOT / "airootfs/usr/share/backgrounds/02os/portal-halo.png"
-WALLPAPER_CANDIDATES = (
-    ROOT / "airootfs/usr/share/backgrounds/02os/desktop.jpg",
-    ROOT / "airootfs/usr/share/backgrounds/02os/desktop.png",
-    ROOT.parent / "appearance/base/backgrounds/desktop.jpg",
-    ROOT.parent / "appearance/base/backgrounds/desktop.png",
-    ROOT.parent / "02_OS_repo/vendor/appearance/base/backgrounds/desktop.jpg",
-)
 # How much of the dark field covers the picture. The wallpaper stays visible.
 VEIL = np.float32(0.58)
 
@@ -32,20 +24,6 @@ VEIL = np.float32(0.58)
 def load_spec(spec_path: Path = DEFAULT_SPEC) -> dict:
     """Load canonical portal geometry constants."""
     return json.loads(spec_path.read_text(encoding="utf-8"))
-
-
-def resolve_wallpaper(explicit: Path | None) -> Path:
-    """Locate the input wallpaper path or raise a clear error."""
-    if explicit is not None:
-        if not explicit.is_file():
-            raise SystemExit(f"Wallpaper not found: {explicit}")
-        return explicit
-    for candidate in WALLPAPER_CANDIDATES:
-        if candidate.is_file():
-            return candidate
-    raise SystemExit(
-        "No default wallpaper found; pass --wallpaper PATH explicitly."
-    )
 
 
 def cover(path: Path, width: int, height: int) -> Image.Image:
@@ -132,8 +110,8 @@ def render_field(wallpaper: Path, width: int, height: int, spec: dict) -> Image.
 
 def main():
     parser = argparse.ArgumentParser(description="Render the greeter field from a wallpaper.")
-    parser.add_argument("--wallpaper", type=Path, default=None)
-    parser.add_argument("--output", type=Path, default=DEFAULT_OUTPUT)
+    parser.add_argument("--wallpaper", type=Path, required=True)
+    parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--spec", type=Path, default=DEFAULT_SPEC)
     parser.add_argument("--width", type=int, default=None)
     parser.add_argument("--height", type=int, default=None)
@@ -145,7 +123,9 @@ def main():
     if width <= 0 or height <= 0:
         raise SystemExit(f"Invalid dimensions: {width}x{height}")
 
-    wallpaper = resolve_wallpaper(args.wallpaper)
+    wallpaper = args.wallpaper
+    if not wallpaper.is_file():
+        raise SystemExit(f"Wallpaper not found: {wallpaper}")
     image = render_field(wallpaper, width, height, spec)
     args.output.parent.mkdir(parents=True, exist_ok=True)
     image.save(args.output, format="PNG", optimize=True)

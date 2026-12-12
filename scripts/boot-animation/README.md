@@ -23,9 +23,6 @@ Copy the payload into an archiso `airootfs/` (must contain `etc/` and `usr/`):
 
 ```bash
 ./install-into.sh /path/to/profile/airootfs
-python3 render_lock_field.py \
-  --wallpaper /path/to/profile/airootfs/usr/share/backgrounds/02os/desktop.jpg \
-  --output /path/to/profile/airootfs/usr/share/backgrounds/02os/portal-halo.png
 ```
 
 Or install and activate directly on a live system root (or chrootable installed root with `arch-chroot`):
@@ -34,7 +31,7 @@ Or install and activate directly on a live system root (or chrootable installed 
 ./install-into.sh --activate /
 ```
 
-`render_lock_field.py` needs Pillow and numpy (and supports `--width` / `--height`, defaulting to `portal-spec.json`). The ISO can ship the committed `portal-halo.png` when those libraries are absent. `generate_assets.py` needs pycairo and Pillow, and is only for editing the mark or `portal-spec.json`.
+`render_lock_field.py` needs Pillow and numpy (and supports `--width` / `--height`, defaulting to `portal-spec.json`). This optional design tool requires explicit input and output paths. The login screen uses a black background and ships no wallpaper. `generate_assets.py` needs pycairo and Pillow, and is only for editing the mark or `portal-spec.json`.
 
 ### Post-install configuration
 
@@ -58,7 +55,6 @@ dconf update
   ```bash
   python3 generate_assets.py
   python3 render_boot_splash.py --check
-  python3 render_lock_field.py --wallpaper /path/to/desktop.jpg --output airootfs/usr/share/backgrounds/02os/portal-halo.png
   ```
 - Compile and run `check_native.c` using the vendored Plymouth script headers (`include/plymouth-script`) and your distro's `script.so` (`/usr/lib/plymouth/script.so` on Arch Linux, `/usr/lib/x86_64-linux-gnu/plymouth/script.so` on Debian/Ubuntu):
   ```bash

@@ -395,9 +395,6 @@ class InstalledLauncherTests(unittest.TestCase):
         icon = source / "usr/share/icons/02-OS"
         icon.mkdir(parents=True)
         (icon / "index.theme").write_text("[Icon Theme]\nName=02-OS\n")
-        wallpaper = source / "usr/share/backgrounds/02os/desktop.jpg"
-        wallpaper.parent.mkdir(parents=True)
-        wallpaper.write_text("jpg")
         schema_dir = source / "usr/share/glib-2.0/schemas"
         schema_dir.mkdir(parents=True)
         for schema_id in SCHEMAS:
@@ -421,16 +418,17 @@ class InstalledLauncherTests(unittest.TestCase):
             "usr/share/glib-2.0/schemas/org.gnome.shell.extensions.02-agent-status.gschema.xml",
             "usr/share/glib-2.0/schemas/org.gnome.shell.extensions.o2os-layout.gschema.xml",
             "usr/share/glib-2.0/schemas/org.gnome.shell.extensions.o2os-snap.gschema.xml",
+            "usr/share/glib-2.0/schemas/org.gnome.shell.extensions.o2os-lock-screen.gschema.xml",
             "usr/local/bin/02os-check-installed-session",
             "usr/share/libalpm/hooks/50-02os-boot-splash.hook",
             "usr/share/libalpm/hooks/95-02os-boot-splash-new-kernel.hook",
-            "usr/share/gnome-background-properties/02os.xml",
         ):
             destination = source / rel
             destination.parent.mkdir(parents=True, exist_ok=True)
             destination.write_bytes((OVERLAY / rel).read_bytes())
         for rel_dir in (
             "usr/share/gnome-shell/extensions/02-shell-theme@02os",
+            "usr/share/gnome-shell/extensions/02-lock-screen@02os",
             "usr/share/gnome-shell/extensions/02-panel-layout@02os",
             "usr/share/gnome-shell/extensions/02-snap-layout@02os",
             "usr/local/lib/02os-oobe",
