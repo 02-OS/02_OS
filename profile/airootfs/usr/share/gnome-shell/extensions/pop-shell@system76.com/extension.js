@@ -704,10 +704,8 @@ export class Ext extends Ecs.System {
         return false;
     }
     on_gap_inner() {
-        let current = this.settings.gap_inner();
-        this.set_gap_inner(current);
-        let prev_gap = this.gap_inner_prev / 4 / this.dpi;
-        if (current != prev_gap) {
+        this.set_gap_inner(this.settings.gap_inner());
+        if (this.gap_inner !== this.gap_inner_prev) {
             this.update_inner_gap();
             Gio.Settings.sync();
         }
@@ -746,27 +744,18 @@ export class Ext extends Ecs.System {
         }
     }
     on_gap_outer() {
-        let current = this.settings.gap_outer();
-        this.set_gap_outer(current);
-        let prev_gap = this.gap_outer_prev / 4 / this.dpi;
-        let diff = current - prev_gap;
-        if (diff != 0) {
-            this.set_gap_outer(current);
-            this.update_outer_gap(diff);
+        this.set_gap_outer(this.settings.gap_outer());
+        if (this.gap_outer !== this.gap_outer_prev) {
+            this.update_outer_gap();
             Gio.Settings.sync();
         }
     }
-    update_outer_gap(diff) {
+    update_outer_gap() {
         if (this.auto_tiler) {
             for (const [entity] of this.auto_tiler.forest.toplevel.values()) {
                 const fork = this.auto_tiler.forest.forks.get(entity);
-                if (fork) {
-                    fork.area.array[0] += diff * 4;
-                    fork.area.array[1] += diff * 4;
-                    fork.area.array[2] -= diff * 8;
-                    fork.area.array[3] -= diff * 8;
-                    this.auto_tiler.tile(this, fork, fork.area);
-                }
+                if (fork)
+                    this.auto_tiler.update_toplevel(this, fork, fork.monitor, this.settings.smart_gaps());
             }
         }
         else {
@@ -1437,12 +1426,12 @@ export class Ext extends Ecs.System {
     }
     set_gap_inner(gap) {
         this.gap_inner_prev = this.gap_inner;
-        this.gap_inner = gap * 4 * this.dpi;
+        this.gap_inner = gap * this.dpi;
         this.gap_inner_half = this.gap_inner / 2;
     }
     set_gap_outer(gap) {
         this.gap_outer_prev = this.gap_outer;
-        this.gap_outer = gap * 4 * this.dpi;
+        this.gap_outer = gap * this.dpi;
     }
     set_overlay(rect) {
         this.overlay.x = rect.x;
@@ -1981,7 +1970,7 @@ export class Ext extends Ecs.System {
         this.gap_outer_prev *= diff;
         this.gap_outer *= diff;
         this.update_inner_gap();
-        this.update_outer_gap(diff);
+        this.update_outer_gap();
     }
     update_snapped() {
         for (const entity of this.snapped.find((val) => val)) {
@@ -2089,6 +2078,30 @@ export class Ext extends Ecs.System {
 let ext = null;
 let indicator = null;
 export default class PopShellExtension extends Extension {
+    // Snap requests target a specific window, even when the picker has focus.
+    // Do not toggle an already floating window back into the tiling tree.
+    floatWindowForSnap(metaWindow) {
+        if (!ext?.auto_tiler)
+            return true;
+        const win = ext.get_window(metaWindow);
+        if (!win)
+            return false;
+        if (ext.is_floating(win))
+            return true;
+        // A normal detach queues a move back to the pre-tiling rectangle.
+        // Here the snap extension supplies the new rectangle itself.
+        win.ignore_detach = true;
+        try {
+            ext.auto_tiler.detach_window(ext, win.entity);
+            win.prev_rect = null;
+            ext.delete_tag(win.entity, Tags.ForceTile);
+            ext.add_tag(win.entity, Tags.Floating);
+            return true;
+        } finally {
+            win.ignore_detach = false;
+        }
+    }
+
     enable() {
         globalThis.popShellExtension = this;
         log.info('enable');
