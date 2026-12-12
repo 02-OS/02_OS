@@ -68,23 +68,12 @@ function setPopAutoTiling(enabled) {
 }
 
 function floatWindowInPopShell(metaWindow) {
-    const pop = globalThis.popShellExtension;
-    if (pop?.auto_tiler && typeof pop.auto_tiler.toggle_floating === 'function') {
-        try {
-            metaWindow.activate(global.get_current_time());
-            pop.auto_tiler.toggle_floating(pop);
-            return true;
-        } catch (_error) {}
+    try {
+        return Boolean(globalThis.popShellExtension?.floatWindowForSnap?.(metaWindow));
+    } catch (error) {
+        console.warn(`02-snap-layout: could not float window: ${error.message}`);
+        return false;
     }
-    if (pop?.tiler && typeof pop.tiler.toggle_floating === 'function') {
-        try {
-            metaWindow.activate(global.get_current_time());
-            pop.tiler.toggle_floating();
-            return true;
-        } catch (_error) {}
-    }
-    // Vendored pop-shell keeps its internal Ext instance module-private; disable tiling cleanly so snap persists.
-    return setPopAutoTiling(false);
 }
 
 function isWindowMaximized(win) {
@@ -180,12 +169,18 @@ export default class SnapLayoutExtension extends Extension {
         );
 
         this._settingsIds.push(
-            this._settings.connect('changed::enabled', () => {
-                if (!this._settings.get_boolean('enabled'))
-                    this._hideOverlay(true);
-            }),
+            this._settings.connect('changed::enabled', () => this._syncAvailability()),
+            this._settings.connect('changed::tiling-handoff', () => this._syncAvailability()),
             this._settings.connect('changed::show-panel-button', () => this._syncPanelButton()),
         );
+        const schema = Gio.SettingsSchemaSource.get_default()?.lookup(POP_SHELL_SCHEMA, true);
+        if (schema) {
+            this._popSettings = Gio.Settings.new_full(schema, null, null);
+            this._popChangedId = this._popSettings.connect('changed::tile-by-default',
+                () => this._syncAvailability());
+            // GSettings tracks changes only for keys read after connecting.
+            this._popSettings.get_boolean('tile-by-default');
+        }
 
         Main.wm.addKeybinding(
             'open-snap-picker',
@@ -199,6 +194,10 @@ export default class SnapLayoutExtension extends Extension {
     }
 
     disable() {
+        if (this._popSettings) {
+            this._popSettings.disconnect(this._popChangedId);
+            this._popSettings = null;
+        }
         this._stopPolling();
         this._hideOverlay(true);
         this._destroyPanelButton();
@@ -263,14 +262,25 @@ export default class SnapLayoutExtension extends Extension {
         return Math.max(0, Math.round(panelBox.height));
     }
 
+    _canSnap() {
+        return Boolean(this._settings?.get_boolean('enabled')) &&
+            (this._settings.get_string('tiling-handoff') !== 'hide-while-tiling' ||
+             !isPopAutoTilingActive());
+    }
+
+    _syncAvailability() {
+        if (!this._canSnap()) {
+            this._stopPolling();
+            this._dragWindow = null;
+            this._hideOverlay(true);
+        }
+        this._syncPanelButton();
+    }
+
     _onGrabBegin(win, op) {
-        if (!this._settings?.get_boolean('enabled'))
-            return;
         if (op !== Meta.GrabOp.MOVING)
             return;
-        if (!isSnappableWindow(win))
-            return;
-        if (this._settings.get_string('tiling-handoff') === 'hide-while-tiling' && isPopAutoTilingActive())
+        if (!this._canSnap() || !isSnappableWindow(win))
             return;
 
         if (this._barMode === 'picker')
@@ -650,15 +660,16 @@ export default class SnapLayoutExtension extends Extension {
             return false;
         }
         if (handoff === 'float-window') {
-            floatWindowInPopShell(win);
-            return true;
+            if (floatWindowInPopShell(win))
+                return true;
+            Main.notify('02 Snap Layouts', 'Could not float this window. Auto-Tiling is still on.');
+            return false;
         }
-        setPopAutoTiling(false);
-        return true;
+        return setPopAutoTiling(false);
     }
 
     _snapWindowToZone(win, monitorIdx, zone) {
-        if (!isSnappableWindow(win))
+        if (!this._settings?.get_boolean('enabled') || !isSnappableWindow(win))
             return;
         if (!this._applyTilingHandoff(win))
             return;
@@ -708,7 +719,7 @@ export default class SnapLayoutExtension extends Extension {
             this._hideOverlay(false);
             return;
         }
-        if (this._settings && !this._settings.get_boolean('enabled'))
+        if (!this._canSnap())
             return;
         const win = global.display.focus_window;
         if (!isSnappableWindow(win))
@@ -720,7 +731,7 @@ export default class SnapLayoutExtension extends Extension {
     }
 
     _syncPanelButton() {
-        const shouldShow = Boolean(this._settings?.get_boolean('show-panel-button'));
+        const shouldShow = this._canSnap() && this._settings.get_boolean('show-panel-button');
         if (shouldShow && !this._panelButton)
             this._createPanelButton();
         else if (!shouldShow && this._panelButton)

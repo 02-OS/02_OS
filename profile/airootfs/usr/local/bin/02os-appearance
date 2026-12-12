@@ -77,6 +77,7 @@ SCHEMA_SNAP = "org.gnome.shell.extensions.o2os-snap"
 SCHEMA_AGENT = "org.gnome.shell.extensions.02-agent-status"
 SCHEMA_WM_PREFS = "org.gnome.desktop.wm.preferences"
 SCHEMA_INTERFACE = "org.gnome.desktop.interface"
+SCHEMA_A11Y = "org.gnome.desktop.a11y.interface"
 SCHEMA_MUTTER = "org.gnome.mutter"
 SCHEMA_SHELL = "org.gnome.shell"
 SCHEMA_POWER = "org.gnome.settings-daemon.plugins.power"
@@ -89,6 +90,9 @@ EXT_PANEL_LAYOUT = "02-panel-layout@02os"
 EXT_SNAP_LAYOUT = "02-snap-layout@02os"
 
 EXT_LOCK_SCREEN = "02-lock-screen@02os"
+EXT_DOCK = "dash-to-dock@micxgx.gmail.com"
+EXT_POP = "pop-shell@system76.com"
+EXT_AGENT = "02-agent-status@02os"
 
 CORE_O2OS_EXTENSIONS = (EXT_SHELL_THEME, EXT_PANEL_LAYOUT, EXT_SNAP_LAYOUT, EXT_LOCK_SCREEN)
 
@@ -203,6 +207,12 @@ def prepare_lock_media(source, kind, root):
     label, _, formats = LOCK_MEDIA[kind]
     options = ["-v", "error", "-protocol_whitelist", "file", "-format_whitelist", formats]
     try:
+        if kind == "image":
+            # FFmpeg can detect a single JPEG as an image2 sequence. Keep the
+            # single-file demuxer for both probing and decoding real JPEGs.
+            with source.open("rb") as handle:
+                if handle.read(3) == b"\xff\xd8\xff":
+                    options.extend(["-f", "jpeg_pipe"])
         probe = subprocess.run(
             ["ffprobe", *options, "-select_streams", "V:0", "-show_entries",
              "stream=width,height,duration:format=format_name,duration", "-of", "json", str(source)],
@@ -641,7 +651,8 @@ def reset_theme(data_dir=None, config_dir=None, apply_dconf=True):
     return result
 
 
-def apply_theme(theme, data_dir=None, config_dir=None, button_side="right", apply_dconf=True):
+def apply_theme(theme, data_dir=None, config_dir=None, button_side="right", apply_dconf=True,
+                reset_defaults=False):
     """Apply preset 01, 02, or 03 cleanly, committing the active marker only when required writes succeed."""
     _src_root, preset_dir, _gtk_src, _shell_src, _controls_src = _resolve_preset_assets(
         theme, data_dir=data_dir
@@ -655,6 +666,23 @@ def apply_theme(theme, data_dir=None, config_dir=None, button_side="right", appl
         if not dconf_file.is_file():
             raise FileNotFoundError(f"Missing preset dconf file: {dconf_file}")
         entries = parse_dconf_keyfile(dconf_file)
+        if reset_defaults:
+            # Presets contain overrides only. Reset also restores the shared
+            # controls from 00-02os, without resetting these on theme changes.
+            defaults = [
+                (SCHEMA_DOCK, "show-show-apps-button", "true"),
+                (SCHEMA_DOCK, "show-trash", "true"),
+                (SCHEMA_DOCK, "show-mounts", "true"),
+                (SCHEMA_LAYOUT, "taskbar-height", "48"),
+                (SCHEMA_LAYOUT, "center-taskbar-apps", "true"),
+                (SCHEMA_INTERFACE, "clock-show-weekday", "true"),
+                (SCHEMA_INTERFACE, "clock-show-seconds", "false"),
+                (SCHEMA_LAYOUT, "clock-show-seconds", "false"),
+            ]
+            if gsettings_get_raw(SCHEMA_AGENT, "compact-indicator"):
+                defaults.append((SCHEMA_AGENT, "compact-indicator", "true"))
+            provided = {(s, k) for s, k, _ in entries}
+            entries.extend(item for item in defaults if item[:2] not in provided)
         has_dock_fixed = any(s == SCHEMA_DOCK and k == "dock-fixed" for s, k, _ in entries)
         autohide_val = next((v for s, k, v in entries if s == SCHEMA_DOCK and k == "autohide"), None)
         if not has_dock_fixed and autohide_val in ("true", "false"):
@@ -722,20 +750,78 @@ def apply_theme(theme, data_dir=None, config_dir=None, button_side="right", appl
     }
 
 
-def set_keep_awake(enabled):
-    mode = "'nothing'" if enabled else "'suspend'"
-    idle = "0" if enabled else "300"
-    dim = "false" if enabled else "true"
-    writes = (
-        (SCHEMA_POWER, "sleep-inactive-ac-type", mode),
-        (SCHEMA_POWER, "sleep-inactive-battery-type", mode),
-        (SCHEMA_SESSION, "idle-delay", idle),
-        (SCHEMA_POWER, "idle-dim", dim),
-    )
+AWAKE_VALUES = {
+    "sleep-inactive-ac-type": "nothing",
+    "sleep-inactive-battery-type": "nothing",
+    "idle-delay": 0,
+    "idle-dim": False,
+}
+POWER_DEFAULTS = {
+    "sleep-inactive-ac-type": "suspend",
+    "sleep-inactive-battery-type": "suspend",
+    "idle-delay": 300,
+    "idle-dim": True,
+}
+
+
+def _valid_power_value(key, value):
+    if key == "idle-delay":
+        return type(value) is int and 0 <= value <= 0xffffffff
+    if key == "idle-dim":
+        return isinstance(value, bool)
+    return value in ("blank", "suspend", "shutdown", "hibernate", "interactive", "nothing", "logout")
+
+
+def power_override(enabled, current, config_dir=None):
+    """Share the restore point between GUI and CLI, including across restarts."""
+    name = "keep-awake" if len(current) > 1 else next(iter(current))
+    snapshot = resolve_config_dir(config_dir) / "02os" / f"{name}.json"
+    awake = {key: AWAKE_VALUES[key] for key in current}
+    if enabled:
+        if current != awake:
+            atomic_write_bytes(snapshot, json.dumps(current).encode("utf-8"))
+        return awake
+    try:
+        saved = json.loads(snapshot.read_text(encoding="utf-8"))
+    except (FileNotFoundError, ValueError):
+        saved = None
+    if (not isinstance(saved, dict) or saved.keys() != current.keys()
+            or not all(_valid_power_value(k, v) for k, v in saved.items())
+            or saved == awake):
+        saved = POWER_DEFAULTS
+    # Leave any explicit changes made during the override intact.
+    return {k: saved[k] if v == awake[k] else v for k, v in current.items()}
+
+
+def _power_schema(key):
+    return SCHEMA_SESSION if key == "idle-delay" else SCHEMA_POWER
+
+
+def _read_power_value(key):
+    raw = gsettings_get_raw(_power_schema(key), key).removeprefix("uint32 ")
+    if key == "idle-delay":
+        value = int(raw) if raw.isdecimal() else None
+    elif key == "idle-dim":
+        value = {"true": True, "false": False}.get(raw)
+    else:
+        value = raw.strip("'")
+    return value if _valid_power_value(key, value) else POWER_DEFAULTS[key]
+
+
+def set_keep_awake(enabled, config_dir=None):
+    current = {key: _read_power_value(key) for key in AWAKE_VALUES}
+    try:
+        target = power_override(enabled, current, config_dir)
+    except OSError as exc:
+        return {"ok": False, "requested": enabled, "keep_awake": False,
+                "attempted_keys": [], "applied_keys": [],
+                "failed_keys": [{"key": "keep-awake", "error": str(exc)}]}
     attempted = []
     applied = []
     failed = []
-    for schema, key, literal in writes:
+    for key, value in target.items():
+        schema = _power_schema(key)
+        literal = repr(value) if isinstance(value, str) else json.dumps(value)
         full_key = f"{schema}.{key}"
         attempted.append(full_key)
         ok, err = gsettings_set_checked(schema, key, literal)
@@ -1132,6 +1218,7 @@ def launch_gui(data_dir=None, config_dir=None):
 
             self._s_wm = open_schema(SCHEMA_WM_PREFS)
             self._s_iface = open_schema(SCHEMA_INTERFACE)
+            self._s_a11y = open_schema(SCHEMA_A11Y)
             self._s_mutter = open_schema(SCHEMA_MUTTER)
             self._s_shell = open_schema(SCHEMA_SHELL)
             self._s_dock = open_schema(SCHEMA_DOCK)
@@ -1260,6 +1347,7 @@ def launch_gui(data_dir=None, config_dir=None):
             watched = (
                 self._s_wm,
                 self._s_iface,
+                self._s_a11y,
                 self._s_mutter,
                 self._s_shell,
                 self._s_dock,
@@ -1308,16 +1396,51 @@ def launch_gui(data_dir=None, config_dir=None):
         def _safe_set(self, settings_obj, setter_name, key, value, label=None):
             if settings_obj is None:
                 self._toast(f"Schema unavailable for {label or key}")
+                self._schedule_sync()
                 return False
             try:
                 ok = getattr(settings_obj, setter_name)(key, value)
                 if not ok:
                     self._toast(f"Could not save {label or key} (setting may be locked)")
+                    self._schedule_sync()
                     return False
                 return True
             except Exception as exc:
                 self._toast(f"Failed to update {label or key}: {exc}")
+                self._schedule_sync()
                 return False
+
+        def _set_group(self, label, writes):
+            """Check the full control before writing any dependent settings."""
+            changes = []
+            for settings, key, value in writes:
+                old = settings.get_value(key)
+                if old.unpack() == value:
+                    continue
+                if not settings.is_writable(key):
+                    self._toast(f"Could not save {label} ({key} is locked)")
+                    self._schedule_sync()
+                    return False
+                changes.append((settings, key, GLib.Variant(old.get_type_string(), value),
+                                settings.get_user_value(key)))
+            applied = []
+            for settings, key, value, previous in changes:
+                if not self._safe_set(settings, "set_value", key, value, label):
+                    for obj, name, original in reversed(applied):
+                        if original is None:
+                            obj.reset(name)
+                        else:
+                            obj.set_value(name, original)
+                    return False
+                applied.append((settings, key, previous))
+            return True
+
+        def _extension_enabled(self, uuid):
+            if self._s_shell is None:
+                return False
+            return (not self._s_shell.get_boolean("disable-user-extensions")
+                    and uuid in self._s_shell.get_strv("enabled-extensions")
+                    and uuid not in self._s_shell.get_strv("disabled-extensions"))
 
         def _build_lock_page(self):
             page = Adw.PreferencesPage()
@@ -1450,11 +1573,7 @@ def launch_gui(data_dir=None, config_dir=None):
                 warning = "Install the 02 Lock Screen extension to use these controls."
             elif not self._s_lock.is_writable("media"):
                 warning = "Your administrator has locked this setting."
-            elif self._s_shell and (
-                self._s_shell.get_boolean("disable-user-extensions")
-                or EXT_LOCK_SCREEN in self._s_shell.get_strv("disabled-extensions")
-                or EXT_LOCK_SCREEN not in self._s_shell.get_strv("enabled-extensions")
-            ):
+            elif self._s_shell and not self._extension_enabled(EXT_LOCK_SCREEN):
                 warning = "Enable 02 Lock Screen in the Extensions app to use this background."
             self._lock_options.set_description(warning)
             self._lock_options.set_sensitive(not warning and not self._lock_spinner.get_spinning())
@@ -1621,6 +1740,7 @@ def launch_gui(data_dir=None, config_dir=None):
             if error:
                 self._toast(error)
             elif save_lock_media(self._s_lock, self._lock_dir, name):
+                self._preview_lock_btn.set_active(True)
                 self._refresh_lock_preview()
                 self._toast("Lock screen updated" if name else "Restored solid black")
             else:
@@ -1912,6 +2032,7 @@ def launch_gui(data_dir=None, config_dir=None):
                 "Glass & Indicators",
                 "Customize dock translucency and running application cues.",
             )
+            self._dock_glass_group = glass_group
             self._dock_opacity_row = Adw.ActionRow(
                 title=_esc("Glass Opacity"),
                 subtitle=_esc("Applies directly to the translucent dock surface"),
@@ -1938,6 +2059,7 @@ def launch_gui(data_dir=None, config_dir=None):
             page.add(glass_group)
 
             util_group = make_group("Utility Icons")
+            self._dock_util_group = util_group
             self._dock_apps_row = Adw.SwitchRow(title=_esc("Show App Grid Button"))
             self._dock_apps_row.connect(
                 "notify::active",
@@ -2080,7 +2202,7 @@ def launch_gui(data_dir=None, config_dir=None):
 
             self._workspaces_row = Adw.SpinRow.new_with_range(1, 9, 1)
             self._workspaces_row.set_title(_esc("Fixed Workspaces"))
-            self._workspaces_row.set_subtitle(_esc("Number of static desktop workspaces"))
+            self._workspaces_row.set_subtitle(_esc("Changing this number switches to fixed workspaces"))
             self._workspaces_row.connect("notify::value", self._on_workspaces_changed)
             tiling_group.add(self._workspaces_row)
             page.add(tiling_group)
@@ -2090,16 +2212,13 @@ def launch_gui(data_dir=None, config_dir=None):
         def _build_motion_page(self):
             page = Adw.PreferencesPage()
 
-            motion_group = make_group(
-                "Motion & Effects",
-                "Tune interface transitions, dock hover magnification, and elastic drag physics.",
-            )
+            self._motion_group = make_group("Motion & Effects")
             self._anim_row = Adw.SwitchRow(
                 title=_esc("Interface Animations"),
                 subtitle=_esc("Enable smooth transitions across overview, menus, and snap overlays"),
             )
             self._anim_row.connect("notify::active", self._on_anim_toggled)
-            motion_group.add(self._anim_row)
+            self._motion_group.add(self._anim_row)
 
             self._flourish_row = Adw.SwitchRow(
                 title=_esc("Dock Hover & Launch Motion"),
@@ -2109,7 +2228,7 @@ def launch_gui(data_dir=None, config_dir=None):
                 "notify::active",
                 lambda r, _: self._toggle_extension(EXT_FLOURISH, r.get_active()),
             )
-            motion_group.add(self._flourish_row)
+            self._motion_group.add(self._flourish_row)
 
             self._compiz_row = Adw.SwitchRow(
                 title=_esc("Wobbly Windows"),
@@ -2119,8 +2238,8 @@ def launch_gui(data_dir=None, config_dir=None):
                 "notify::active",
                 lambda r, _: self._toggle_extension(EXT_COMPIZ, r.get_active()),
             )
-            motion_group.add(self._compiz_row)
-            page.add(motion_group)
+            self._motion_group.add(self._compiz_row)
+            page.add(self._motion_group)
             return page
 
         # ── Section 6: Power & Awake ──────────────────────────────────────
@@ -2245,14 +2364,16 @@ def launch_gui(data_dir=None, config_dir=None):
                     btn.remove_css_class("selected")
                 self._color_badges[mode].set_visible(is_sel)
 
+        def _power_settings(self, key):
+            return self._s_session if key == "idle-delay" else self._s_power
+
         def _sync_hero_awake(self):
-            if not self._s_power and not self._s_session:
-                self._awake_hero_switch.set_sensitive(False)
-                return
-            ac_on = self._s_power is not None and self._s_power.get_string("sleep-inactive-ac-type") == "nothing"
-            bat_on = self._s_power is not None and self._s_power.get_string("sleep-inactive-battery-type") == "nothing"
-            no_blank = self._s_session is not None and self._s_session.get_uint("idle-delay") == 0
-            all_awake = ac_on and bat_on and no_blank
+            available = self._s_power is not None and self._s_session is not None
+            self._awake_hero_switch.set_sensitive(available)
+            all_awake = available and all(
+                self._power_settings(key).get_value(key).unpack() == value
+                for key, value in AWAKE_VALUES.items()
+            )
             prev_syncing = self._syncing
             self._syncing = True
             try:
@@ -2295,8 +2416,14 @@ def launch_gui(data_dir=None, config_dir=None):
                     self._seconds_row.set_sensitive(False)
                     self._anim_row.set_sensitive(False)
 
+                layout_ok = self._s_layout is not None and self._extension_enabled(EXT_PANEL_LAYOUT)
+                self._layout_mode_row.set_sensitive(layout_ok)
+                self._bar_style_row.set_sensitive(
+                    self._s_layout is not None and self._extension_enabled(EXT_SHELL_THEME))
+                unified = False
                 if self._s_layout:
                     mode = self._s_layout.get_string("layout-mode")
+                    unified = layout_ok and mode == "unified-bottom"
                     self._layout_mode_row.set_selected(
                         LAYOUT_MODES.index(mode) if mode in LAYOUT_MODES else 1
                     )
@@ -2308,64 +2435,62 @@ def launch_gui(data_dir=None, config_dir=None):
                     if not self._s_iface:
                         self._seconds_row.set_sensitive(True)
                         self._seconds_row.set_active(self._s_layout.get_boolean("clock-show-seconds"))
-                else:
-                    self._layout_mode_row.set_sensitive(False)
-                    self._taskbar_height_row.set_sensitive(False)
-                    self._bar_style_row.set_sensitive(False)
+                self._taskbar_height_row.set_visible(unified)
 
                 if self._s_agent and self._s_agent.props.settings_schema.has_key("compact-indicator"):
-                    self._compact_row.set_sensitive(True)
+                    self._compact_row.set_sensitive(self._extension_enabled(EXT_AGENT))
                     self._compact_row.set_active(self._s_agent.get_boolean("compact-indicator"))
                 else:
                     self._compact_row.set_sensitive(False)
 
+                snap_ok = self._s_snap is not None and self._extension_enabled(EXT_SNAP_LAYOUT)
+                snap_on = snap_ok and self._s_snap.get_boolean("enabled")
+                self._snap_enabled_row.set_sensitive(snap_ok)
+                self._snap_enabled_row.set_active(snap_on)
+                for widget in (self._snap_btn_row, self._snap_handoff_row, self._snap_gap_row):
+                    widget.set_sensitive(snap_on)
                 if self._s_snap:
-                    self._snap_enabled_row.set_active(self._s_snap.get_boolean("enabled"))
                     self._snap_btn_row.set_active(self._s_snap.get_boolean("show-panel-button"))
                     ho = self._s_snap.get_string("tiling-handoff")
                     self._snap_handoff_row.set_selected(
                         SNAP_HANDOFFS.index(ho) if ho in SNAP_HANDOFFS else 0
                     )
                     self._snap_gap_row.set_value(self._s_snap.get_int("snap-gap"))
-                else:
-                    for w in (
-                        self._snap_enabled_row,
-                        self._snap_btn_row,
-                        self._snap_handoff_row,
-                        self._snap_gap_row,
-                    ):
-                        w.set_sensitive(False)
-
                 if self._s_mutter:
                     self._edge_tile_row.set_active(self._s_mutter.get_boolean("edge-tiling"))
                 else:
                     self._edge_tile_row.set_sensitive(False)
 
-                dock_ok = self._s_dock is not None
+                dock_ok = self._s_dock is not None and self._extension_enabled(EXT_DOCK)
                 for w in (
                     self._dock_pos_row,
                     self._dock_autohide_row,
                     self._dock_intellihide_row,
                     self._dock_extend_row,
-                    self._dock_center_row,
                     self._dock_size_row,
-                    self._dock_opacity_row,
-                    self._dock_indicator_row,
-                    self._dock_apps_row,
-                    self._dock_trash_row,
-                    self._dock_mounts_row,
+                    self._dock_glass_group,
+                    self._dock_util_group,
                 ):
-                    w.set_sensitive(dock_ok)
+                    w.set_visible(not unified)
+                    w.set_sensitive(dock_ok and not unified)
+                self._dock_center_row.set_sensitive(unified or dock_ok)
+                if unified:
+                    self._dock_center_row.set_active(self._s_layout.get_boolean("center-taskbar-apps"))
+                elif self._s_dock:
+                    self._dock_center_row.set_active(self._s_dock.get_boolean("always-center-icons"))
                 if self._s_dock:
                     pos = self._s_dock.get_string("dock-position")
                     self._dock_pos_row.set_selected(
                         DOCK_POSITIONS.index(pos) if pos in DOCK_POSITIONS else 0
                     )
-                    is_auto = self._s_dock.get_boolean("autohide") or not self._s_dock.get_boolean("dock-fixed")
+                    is_auto = not self._s_dock.get_boolean("dock-fixed")
                     self._dock_autohide_row.set_active(is_auto)
-                    self._dock_intellihide_row.set_active(self._s_dock.get_boolean("intellihide"))
+                    self._dock_intellihide_row.set_sensitive(dock_ok and not unified and is_auto)
+                    self._dock_intellihide_row.set_active(is_auto and self._s_dock.get_boolean("intellihide"))
+                    self._dock_intellihide_row.set_subtitle(
+                        "Hide only when a window overlaps the dock" if is_auto
+                        else "Turn on Auto-Hide Dock to use Smart Intellihide")
                     self._dock_extend_row.set_active(self._s_dock.get_boolean("extend-height"))
-                    self._dock_center_row.set_active(self._s_dock.get_boolean("always-center-icons"))
                     self._dock_size_row.set_value(self._s_dock.get_int("dash-max-icon-size"))
                     pct = max(15, min(100, round(self._s_dock.get_double("background-opacity") * 100)))
                     self._dock_opacity_scale.set_value(pct)
@@ -2378,20 +2503,26 @@ def launch_gui(data_dir=None, config_dir=None):
                     self._dock_trash_row.set_active(self._s_dock.get_boolean("show-trash"))
                     self._dock_mounts_row.set_active(self._s_dock.get_boolean("show-mounts"))
 
+                pop_ok = self._s_pop is not None and self._extension_enabled(EXT_POP)
+                self._tile_row.set_sensitive(pop_ok)
+                self._tile_row.set_active(pop_ok and get_auto_tiling_live(self._s_pop))
+                self._gap_row.set_sensitive(pop_ok)
                 if self._s_pop:
-                    self._tile_row.set_active(get_auto_tiling_live(self._s_pop))
                     self._gap_row.set_value(self._s_pop.get_uint("gap-inner"))
-                else:
-                    self._tile_row.set_sensitive(False)
-                    self._gap_row.set_sensitive(False)
 
-                if self._s_shell:
-                    enabled = set(self._s_shell.get_strv("enabled-extensions"))
-                    self._flourish_row.set_active(EXT_FLOURISH in enabled)
-                    self._compiz_row.set_active(EXT_COMPIZ in enabled)
-                else:
-                    self._flourish_row.set_sensitive(False)
-                    self._compiz_row.set_sensitive(False)
+                motion_warning = ""
+                if not self._s_shell or self._s_shell.get_boolean("disable-user-extensions"):
+                    motion_warning = "Enable GNOME Shell extensions to use motion effects."
+                elif not self._anim_row.get_active():
+                    motion_warning = "Turn on Interface Animations to use motion effects."
+                elif (self._s_a11y and self._s_a11y.props.settings_schema.has_key("reduced-motion")
+                      and self._s_a11y.get_string("reduced-motion") == "reduce"):
+                    motion_warning = "Reduced motion is enabled in Accessibility settings."
+                self._motion_group.set_description(motion_warning)
+                for widget, uuid in ((self._flourish_row, EXT_FLOURISH), (self._compiz_row, EXT_COMPIZ)):
+                    widget.set_sensitive(not motion_warning)
+                    widget.set_active(not motion_warning and self._extension_enabled(uuid))
+                self._flourish_row.set_visible(not unified)
 
                 if self._s_power:
                     self._awake_ac_row.set_active(
@@ -2468,6 +2599,7 @@ def launch_gui(data_dir=None, config_dir=None):
                     config_dir=self._config_dir,
                     button_side="right",
                     apply_dconf=True,
+                    reset_defaults=True,
                 )
                 self._active_theme = read_active_theme(config_dir=self._config_dir)
                 self._sync_from_system()
@@ -2487,25 +2619,17 @@ def launch_gui(data_dir=None, config_dir=None):
             if self._syncing or not self._s_iface:
                 return
             is_light = mode == "light"
-            ok1 = self._safe_set(
-                self._s_iface,
-                "set_string",
-                "color-scheme",
-                "prefer-light" if is_light else "prefer-dark",
-                "Color Style",
-            )
-            ok2 = self._safe_set(
-                self._s_iface,
-                "set_string",
-                "gtk-theme",
-                "adw-gtk3" if is_light else "adw-gtk3-dark",
-                "GTK Theme",
-            )
+            writes = [
+                (self._s_iface, "color-scheme", "prefer-light" if is_light else "prefer-dark"),
+                (self._s_iface, "gtk-theme", "adw-gtk3" if is_light else "adw-gtk3-dark"),
+            ]
             if self._s_dock:
-                self._s_dock.set_boolean("apply-custom-theme", False)
-                self._s_dock.set_boolean("custom-background-color", True)
-                self._s_dock.set_string("background-color", DOCK_BG_LIGHT if is_light else DOCK_BG_DARK)
-            if ok1 and ok2:
+                writes.extend([
+                    (self._s_dock, "apply-custom-theme", False),
+                    (self._s_dock, "custom-background-color", True),
+                    (self._s_dock, "background-color", DOCK_BG_LIGHT if is_light else DOCK_BG_DARK),
+                ])
+            if self._set_group("Color Style", writes):
                 self._sync_color_swatches(is_light)
                 trigger_shell_theme_reload()
                 self._toast(f"Switched to {'Light' if is_light else 'Dark'} style")
@@ -2517,16 +2641,22 @@ def launch_gui(data_dir=None, config_dir=None):
             if not (0 <= idx < len(LAYOUT_MODES)):
                 return
             mode = LAYOUT_MODES[idx]
-            self._safe_set(self._s_layout, "set_string", "layout-mode", mode, "Taskbar Layout Mode")
-            if self._s_dock:
-                if mode == "floating-dock":
-                    self._s_dock.set_string("dock-position", "BOTTOM")
-                    self._s_dock.set_boolean("extend-height", False)
-                elif mode == "left-rail":
-                    self._s_dock.set_string("dock-position", "LEFT")
-                    self._s_dock.set_boolean("extend-height", True)
-                    self._s_dock.set_boolean("dock-fixed", True)
-                    self._s_dock.set_boolean("autohide", False)
+            writes = []
+            if mode != "unified-bottom":
+                if not self._s_dock or not self._extension_enabled(EXT_DOCK):
+                    self._toast("Enable Dash to Dock in Extensions to use this layout")
+                    self._schedule_sync()
+                    return
+                floating = mode == "floating-dock"
+                writes.extend([
+                    (self._s_dock, "dock-position", "BOTTOM" if floating else "LEFT"),
+                    (self._s_dock, "extend-height", not floating),
+                    (self._s_dock, "dock-fixed", not floating),
+                    (self._s_dock, "autohide", floating),
+                    (self._s_dock, "intellihide", floating),
+                ])
+            writes.append((self._s_layout, "layout-mode", mode))
+            self._set_group("Taskbar Layout Mode", writes)
 
         def _on_taskbar_height_changed(self, row, _pspec):
             if not self._syncing and self._s_layout:
@@ -2557,10 +2687,9 @@ def launch_gui(data_dir=None, config_dir=None):
             if self._syncing:
                 return
             val = row.get_active()
-            if self._s_iface:
-                self._safe_set(self._s_iface, "set_boolean", "clock-show-seconds", val, "Show Seconds")
-            if self._s_layout:
-                self._safe_set(self._s_layout, "set_boolean", "clock-show-seconds", val, "Show Seconds")
+            self._set_group("Show Seconds", [
+                (s, "clock-show-seconds", val) for s in (self._s_iface, self._s_layout) if s
+            ])
 
         def _on_compact_toggled(self, row, _pspec):
             if not self._syncing and self._s_agent:
@@ -2620,9 +2749,10 @@ def launch_gui(data_dir=None, config_dir=None):
 
         def _on_workspaces_changed(self, row, _pspec):
             if not self._syncing and self._s_wm:
-                self._safe_set(
-                    self._s_wm, "set_int", "num-workspaces", int(row.get_value()), "Fixed Workspaces"
-                )
+                writes = [(self._s_wm, "num-workspaces", int(row.get_value()))]
+                if self._s_mutter:
+                    writes.append((self._s_mutter, "dynamic-workspaces", False))
+                self._set_group("Fixed Workspaces", writes)
 
         def _on_dock_pos_changed(self, row, _pspec):
             if not self._syncing and self._s_dock:
@@ -2639,8 +2769,10 @@ def launch_gui(data_dir=None, config_dir=None):
         def _on_dock_autohide_toggled(self, row, _pspec):
             if not self._syncing and self._s_dock:
                 auto = row.get_active()
-                self._safe_set(self._s_dock, "set_boolean", "dock-fixed", not auto, "Dock Fixed")
-                self._safe_set(self._s_dock, "set_boolean", "autohide", auto, "Auto-Hide Dock")
+                self._set_group("Auto-Hide Dock", [
+                    (self._s_dock, "dock-fixed", not auto),
+                    (self._s_dock, "autohide", auto),
+                ])
 
         def _on_dock_intellihide_toggled(self, row, _pspec):
             if not self._syncing and self._s_dock:
@@ -2662,13 +2794,14 @@ def launch_gui(data_dir=None, config_dir=None):
             if self._syncing:
                 return
             centered = row.get_active()
-            if self._s_dock:
-                self._safe_set(
-                    self._s_dock, "set_boolean", "always-center-icons", centered, "Center Icons"
-                )
-            if self._s_layout:
+            if (self._s_layout and self._extension_enabled(EXT_PANEL_LAYOUT)
+                    and self._s_layout.get_string("layout-mode") == "unified-bottom"):
                 self._safe_set(
                     self._s_layout, "set_boolean", "center-taskbar-apps", centered, "Center Icons"
+                )
+            else:
+                self._safe_set(
+                    self._s_dock, "set_boolean", "always-center-icons", centered, "Center Icons"
                 )
 
         def _on_dock_size_changed(self, row, _pspec):
@@ -2688,12 +2821,14 @@ def launch_gui(data_dir=None, config_dir=None):
                 return
             max_a = round(pct / 100.0, 2)
             min_a = max(0.12, round(max_a * 0.62, 2))
-            self._s_dock.set_boolean("apply-custom-theme", False)
-            self._s_dock.set_boolean("custom-background-color", True)
-            self._s_dock.set_boolean("customize-alphas", True)
-            self._s_dock.set_double("background-opacity", max_a)
-            self._s_dock.set_double("max-alpha", max_a)
-            self._s_dock.set_double("min-alpha", min_a)
+            self._set_group("Glass Opacity", [
+                (self._s_dock, "apply-custom-theme", False),
+                (self._s_dock, "custom-background-color", True),
+                (self._s_dock, "customize-alphas", True),
+                (self._s_dock, "background-opacity", max_a),
+                (self._s_dock, "max-alpha", max_a),
+                (self._s_dock, "min-alpha", min_a),
+            ])
 
         def _on_dock_indicator_changed(self, row, _pspec):
             if not self._syncing and self._s_dock:
@@ -2733,83 +2868,64 @@ def launch_gui(data_dir=None, config_dir=None):
         def _on_gap_changed(self, row, _pspec):
             if not self._syncing and self._s_pop:
                 val = int(row.get_value())
-                self._safe_set(self._s_pop, "set_uint", "gap-inner", val, "Tiling Gap")
-                self._safe_set(self._s_pop, "set_uint", "gap-outer", val, "Tiling Gap")
+                self._set_group("Tiling Gap", [
+                    (self._s_pop, "gap-inner", val),
+                    (self._s_pop, "gap-outer", val),
+                ])
 
         def _toggle_extension(self, uuid, enable):
             if self._syncing:
                 return
             if shutil.which("gnome-extensions"):
                 action = "enable" if enable else "disable"
-                res = subprocess.run(
-                    ["gnome-extensions", action, uuid],
-                    text=True,
-                    capture_output=True,
-                    timeout=5,
-                    check=False,
-                )
-                if res.returncode != 0:
-                    err = (res.stderr or res.stdout or f"exit {res.returncode}").strip()
-                    self._toast(f"Could not {action} {uuid}: {err}")
-                    self._schedule_sync()
+                try:
+                    res = subprocess.run(
+                        ["gnome-extensions", action, uuid],
+                        text=True, capture_output=True, timeout=5, check=False,
+                    )
+                    if res.returncode != 0:
+                        err = (res.stderr or res.stdout or f"exit {res.returncode}").strip()
+                        self._toast(f"Could not {action} {uuid}: {err}")
+                except (OSError, subprocess.SubprocessError) as exc:
+                    self._toast(f"Could not {action} {uuid}: {exc}")
+                self._schedule_sync()
             elif self._s_shell:
-                current = list(self._s_shell.get_strv("enabled-extensions"))
-                if enable and uuid not in current:
-                    current.append(uuid)
-                elif not enable and uuid in current:
-                    current = [x for x in current if x != uuid]
-                self._safe_set(self._s_shell, "set_strv", "enabled-extensions", current, uuid)
+                writes = []
+                for key, include in (("enabled-extensions", enable), ("disabled-extensions", not enable)):
+                    ids = [item for item in self._s_shell.get_strv(key) if item != uuid]
+                    if include:
+                        ids.append(uuid)
+                    writes.append((self._s_shell, key, ids))
+                self._set_group(uuid, writes)
+
+        def _apply_power_override(self, enabled, keys):
+            current = {k: self._power_settings(k).get_value(k).unpack() for k in keys}
+            try:
+                target = power_override(enabled, current, self._config_dir)
+            except OSError as exc:
+                self._toast(f"Could not access saved power settings: {exc}")
+                self._schedule_sync()
+                return False
+            return self._set_group("Keep Awake", [
+                (self._power_settings(k), k, v) for k, v in target.items()
+            ])
 
         def _on_keep_awake_hero_toggled(self, switch, _pspec):
-            if self._syncing:
+            if self._syncing or not self._s_power or not self._s_session:
                 return
             enabled = switch.get_active()
-            mode = "nothing" if enabled else "suspend"
-            writes_ok = []
-            if self._s_power:
-                writes_ok.append(
-                    self._safe_set(self._s_power, "set_string", "sleep-inactive-ac-type", mode, "AC Sleep")
-                )
-                writes_ok.append(
-                    self._safe_set(
-                        self._s_power, "set_string", "sleep-inactive-battery-type", mode, "Battery Sleep"
-                    )
-                )
-                writes_ok.append(
-                    self._safe_set(self._s_power, "set_boolean", "idle-dim", not enabled, "Dim Screen")
-                )
-            else:
-                writes_ok.append(False)
-            if self._s_session:
-                writes_ok.append(
-                    self._safe_set(
-                        self._s_session, "set_uint", "idle-delay", 0 if enabled else 300, "Screen Blank"
-                    )
-                )
-            else:
-                writes_ok.append(False)
+            if self._apply_power_override(enabled, AWAKE_VALUES):
+                self._toast("Keep Awake enabled" if enabled else "Restored power settings")
             self._sync_from_system()
-            if all(writes_ok):
-                self._toast("Keep Awake enabled" if enabled else "Restored automatic sleep")
-            else:
-                self._toast("Could not update Keep Awake (one or more settings failed to write)")
 
         def _set_power_sleep(self, key, keep_awake):
             if not self._syncing and self._s_power:
-                self._safe_set(
-                    self._s_power, "set_string", key, "nothing" if keep_awake else "suspend", key
-                )
+                self._apply_power_override(keep_awake, [key])
                 self._sync_hero_awake()
 
         def _on_no_blank_toggled(self, row, _pspec):
             if not self._syncing and self._s_session:
-                self._safe_set(
-                    self._s_session,
-                    "set_uint",
-                    "idle-delay",
-                    0 if row.get_active() else 300,
-                    "Keep Screen On",
-                )
+                self._apply_power_override(row.get_active(), ["idle-delay"])
                 self._sync_hero_awake()
 
         def _on_dim_toggled(self, row, _pspec):
@@ -2817,6 +2933,7 @@ def launch_gui(data_dir=None, config_dir=None):
                 self._safe_set(
                     self._s_power, "set_boolean", "idle-dim", row.get_active(), "Dim Screen"
                 )
+                self._sync_hero_awake()
 
     class AppearanceApp(Adw.Application):
         def __init__(self):
@@ -2964,7 +3081,7 @@ def main(argv=None):
                 file=sys.stderr,
             )
             return 1
-        result = set_keep_awake(args.keep_awake == "on")
+        result = set_keep_awake(args.keep_awake == "on", config_dir=args.config_dir)
         print(json.dumps(result))
         if not result.get("ok", False):
             print(

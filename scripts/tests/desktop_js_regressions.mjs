@@ -1,3 +1,4 @@
+import { createContext, runInContext } from 'node:vm';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -18,6 +19,90 @@ import {
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
 const pop = join(root, 'profile/airootfs/usr/share/gnome-shell/extensions/pop-shell@system76.com');
+
+function assertTilingControls() {
+    // Evaluate the shipped classes without starting a Shell session. Share
+    // the Pop Shell wrapper, but keep its private Ext instance module-local.
+    const popSource = readFileSync(join(pop, 'extension.js'), 'utf8');
+    const popClasses = popSource.slice(popSource.indexOf('export class Ext '),
+        popSource.indexOf('const handler = windowAttentionHandler'))
+        .replace('export class Ext', 'class Ext')
+        .replace('export default class PopShellExtension', 'class PopShellExtension');
+    const snapSource = readFileSync(join(dirname(pop), '02-snap-layout@02os/extension.js'), 'utf8')
+        .replace(/^import .*;$/gm, '')
+        .replace('export default class SnapLayoutExtension', 'class SnapLayoutExtension');
+    const switchItem = {state: true, toggle() { this.state = !this.state; }};
+    const Main = {
+        panel: {statusArea: {'pop-shell': {menu: {_getMenuItems: () => [switchItem]}}}},
+        notify() {},
+    };
+    const context = createContext({
+        Ecs, Main, Tags: {Floating: 1, ForceTile: 3}, Extension: class {},
+        Gio: {Settings: {sync() {}}},
+    });
+    const runtime = runInContext(popClasses + `
+        ext = Object.create(Ext.prototype);
+        globalThis.popShellExtension = new PopShellExtension();
+        ext;`, context);
+    const snap = runInContext(snapSource + '\nnew SnapLayoutExtension()', context);
+    let mode = 'float-window';
+    let enabled = true;
+    snap._settings = {
+        get_boolean: key => key === 'enabled' ? enabled : true,
+        get_string: () => mode,
+    };
+    let floating = false;
+    const target = {};
+    const win = {entity: [1, 0], prev_rect: {}};
+    runtime.get_window = meta => meta === target ? win : null;
+    runtime.is_floating = () => floating;
+    runtime.delete_tag = () => {};
+    runtime.add_tag = (_entity, tag) => { floating = tag === 1; };
+    let detaches = 0;
+    runtime.auto_tiler = {
+        detach_window(ext, entity) {
+            assert.equal(ext, runtime);
+            assert.equal(entity, win.entity);
+            assert.equal(win.ignore_detach, true);
+            detaches++;
+        },
+    };
+    assert.equal(snap._applyTilingHandoff(target), true);
+    assert.equal(snap._applyTilingHandoff(target), true);
+    assert.equal(detaches, 1);
+    assert.equal(win.prev_rect, null);
+    assert.equal(win.ignore_detach, false);
+    assert.equal(snap._applyTilingHandoff({}), false);
+    assert.equal(switchItem.state, true, 'floating must preserve global tiling');
+    mode = 'hide-while-tiling';
+    assert.equal(snap._canSnap(), false);
+    snap._togglePicker(); // Hidden pickers must not even query a focused window.
+    mode = 'disable-tiling';
+    assert.equal(snap._applyTilingHandoff(target), true);
+    assert.equal(switchItem.state, false);
+    enabled = false;
+    snap._syncPanelButton();
+    assert.ok(!snap._panelButton);
+
+    const fork = {monitor: 0};
+    runtime.settings = {gap_inner: () => 4, gap_outer: () => 4, smart_gaps: () => false};
+    runtime.auto_tiler.forest = {toplevel: new Map([[0, [1]]]), forks: new Map([[1, fork]])};
+    runtime.auto_tiler.tile = () => {};
+    let updates = 0;
+    runtime.auto_tiler.update_toplevel = (ext, node) => {
+        assert.equal(node, fork);
+        updates++;
+    };
+    for (const scale of [1, 2]) {
+        runtime.dpi = scale;
+        runtime.on_gap_inner();
+        runtime.on_gap_outer();
+        assert.equal(runtime.gap_inner, 4 * scale);
+        assert.equal(runtime.gap_inner_half, 2 * scale);
+        assert.equal(runtime.gap_outer, 4 * scale);
+    }
+    assert.equal(updates, 2);
+}
 
 function assertFloatLiterals() {
     const titles = ['Compile (', 'Compile [draft]', 'file.txt', 'a+b', 'C:\\Program Files\\App'];
@@ -135,6 +220,7 @@ function assertWobblySteps() {
     assert.ok(elapsed < 2000, `step did not return promptly (${elapsed}ms)`);
 }
 
+assertTilingControls();
 assertFloatLiterals();
 assertEntities();
 assertWobblySteps();
