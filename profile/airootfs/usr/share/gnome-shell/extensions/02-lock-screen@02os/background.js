@@ -4,51 +4,144 @@ import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 import St from 'gi://St';
 
-// GNOME 51 normally blurs the desktop on the unlock dialog. Insert a
-// non-interactive layer immediately above that background, below the clock,
-// notices and prompt. Nothing here owns focus, input or authentication.
+const DEFAULT_LOGIN_DIR = '/var/lib/02os/login-screen';
+const MEDIA_NAME_RE = /^[0-9a-f]{32}\.(png|webm)$/;
+
+// GNOME 51 normally blurs the desktop on the unlock dialog and shows a solid
+// black #lockDialogGroup on the GDM login screen. Insert a non-interactive
+// layer behind the prompt without owning focus, input or authentication.
+//
+// Privacy boundary:
+// - Unlock dialog (!isGreeter): reads only the signed-in user's private
+//   GSettings key and ~/.local/share/02os/lock-screen/ copy.
+// - GDM login screen (gdm && isGreeter): never reads user GSettings or home
+//   directories; reads only admin-published media under /var/lib/02os/login-screen/.
 export class LockBackground {
-    constructor(shell, stage, settings) {
+    constructor(shell, stage, settings, loginDir = DEFAULT_LOGIN_DIR) {
         this._shell = shell;
         this._stage = stage;
         this._settings = settings;
+        this._loginDir = loginDir;
         this._generation = 0;
         this._signals = [];
+        this._mode = null;
+        this._host = null;
+        this._dialog = null;
+        this._layer = null;
+        this._screens = [];
+        this._video = null;
+        this._player = null;
+        this._content = null;
         this._modeId = this._shell.sessionMode.connect('updated', () => this._sync());
         this._sync();
     }
 
+    _resolveLoginMediaPath() {
+        if (!this._loginDir || GLib.file_test(this._loginDir, GLib.FileTest.IS_SYMLINK))
+            return null;
+        const activePath = GLib.build_filenamev([this._loginDir, 'active']);
+        if (!GLib.file_test(activePath, GLib.FileTest.IS_REGULAR) ||
+            GLib.file_test(activePath, GLib.FileTest.IS_SYMLINK))
+            return null;
+        let name = '';
+        try {
+            const [, contents] = Gio.File.new_for_path(activePath).load_contents(null);
+            name = new TextDecoder().decode(contents).trim();
+        } catch {
+            return null;
+        }
+        if (!MEDIA_NAME_RE.test(name))
+            return null;
+        const mediaPath = GLib.build_filenamev([this._loginDir, name]);
+        if (!GLib.file_test(mediaPath, GLib.FileTest.IS_REGULAR) ||
+            GLib.file_test(mediaPath, GLib.FileTest.IS_SYMLINK))
+            return null;
+        return mediaPath;
+    }
+
+    _resolveUnlockMediaPath() {
+        const name = this._settings?.get_string('media') ?? '';
+        if (!MEDIA_NAME_RE.test(name))
+            return null;
+        const path = GLib.build_filenamev([GLib.get_user_data_dir(), '02os', 'lock-screen', name]);
+        if (!GLib.file_test(path, GLib.FileTest.IS_REGULAR) ||
+            GLib.file_test(path, GLib.FileTest.IS_SYMLINK))
+            return null;
+        return path;
+    }
+
     _sync() {
         const shield = this._shell.screenShield;
-        const dialog = shield?._dialog;
-        if (this._shell.sessionMode.currentMode !== 'unlock-dialog' ||
-            this._shell.sessionMode.isGreeter || !dialog?._backgroundGroup) {
-            // The dialog remains visible during its exit animation. Leave
-            // its black backing in place until GNOME destroys the dialog.
-            this._detach(false);
+        const mode = this._shell.sessionMode.currentMode;
+        const isGreeter = Boolean(this._shell.sessionMode.isGreeter);
+
+        if (mode === 'unlock-dialog' && !isGreeter && shield?._dialog?._backgroundGroup) {
+            const dialog = shield._dialog;
+            if (this._mode === 'unlock-dialog' && this._host === dialog)
+                return;
+            this._detach(true);
+            this._mode = 'unlock-dialog';
+            this._host = dialog;
+            this._dialog = dialog;
+            this._layer = new Clutter.Actor({reactive: false});
+            dialog.insert_child_above(this._layer, dialog._backgroundGroup);
+            const watch = (object, signal, callback) => {
+                if (object)
+                    this._signals.push([object, object.connect(signal, callback)]);
+            };
+            watch(dialog, 'destroy', () => this._detach(false));
+            watch(this._shell.layoutManager, 'monitors-changed', () => this._render());
+            watch(this._settings, 'changed::media', () => this._render());
+            watch(dialog, 'notify::mapped', () => this._syncPlayback());
+            for (const box of [shield._shortLightbox, shield._longLightbox])
+                watch(box, 'notify::active', () => this._syncPlayback());
+            this._render();
             return;
         }
-        if (this._dialog === dialog)
+
+        if (mode === 'gdm' && isGreeter && shield?._lockDialogGroup) {
+            const group = shield._lockDialogGroup;
+            const loginPath = this._resolveLoginMediaPath();
+            if (!loginPath) {
+                this._detach(true);
+                return;
+            }
+            if (this._mode === 'gdm' && this._host === group) {
+                this._render();
+                return;
+            }
+            this._detach(true);
+            this._mode = 'gdm';
+            this._host = group;
+            this._dialog = shield._dialog ?? group;
+            this._layer = new Clutter.Actor({reactive: false});
+            group.insert_child_at_index(this._layer, 0);
+            const watch = (object, signal, callback) => {
+                if (object)
+                    this._signals.push([object, object.connect(signal, callback)]);
+            };
+            watch(group, 'destroy', () => this._detach(false));
+            watch(group, 'child-added', () => {
+                if (this._layer && group.get_child_at_index(0) !== this._layer)
+                    group.set_child_below_sibling(this._layer, null);
+            });
+            watch(this._shell.layoutManager, 'monitors-changed', () => this._render());
+            watch(group, 'notify::mapped', () => this._syncPlayback());
+            for (const box of [shield._shortLightbox, shield._longLightbox])
+                watch(box, 'notify::active', () => this._syncPlayback());
+            this._render();
             return;
-        this._detach(true);
-        this._dialog = dialog;
-        this._layer = new Clutter.Actor({reactive: false});
-        dialog.insert_child_above(this._layer, dialog._backgroundGroup);
-        const watch = (object, signal, callback) => {
-            if (object)
-                this._signals.push([object, object.connect(signal, callback)]);
-        };
-        watch(dialog, 'destroy', () => this._detach(false));
-        watch(this._shell.layoutManager, 'monitors-changed', () => this._render());
-        watch(this._settings, 'changed::media', () => this._render());
-        watch(dialog, 'notify::mapped', () => this._syncPlayback());
-        for (const box of [shield._shortLightbox, shield._longLightbox])
-            watch(box, 'notify::active', () => this._syncPlayback());
-        this._render();
+        }
+
+        // In unlock-dialog exit animations, leave the black backing in place
+        // until GNOME destroys the dialog. On GDM exit, tear down immediately.
+        this._detach(this._mode === 'gdm');
     }
 
     _render() {
         this._stop();
+        if (!this._layer)
+            return;
         this._layer.destroy_all_children();
         this._layer.set_size(this._stage.width, this._stage.height);
         this._screens = this._shell.layoutManager.monitors.map(({x, y, width, height}) => {
@@ -61,15 +154,13 @@ export class LockBackground {
         });
 
         this._video = null;
-        const name = this._settings?.get_string('media') ?? '';
-        if (!/^[0-9a-f]{32}\.(png|webm)$/.test(name))
-            return;
-        const path = GLib.build_filenamev([GLib.get_user_data_dir(), '02os', 'lock-screen', name]);
-        if (!GLib.file_test(path, GLib.FileTest.IS_REGULAR) ||
-            GLib.file_test(path, GLib.FileTest.IS_SYMLINK))
+        const path = this._mode === 'gdm'
+            ? this._resolveLoginMediaPath()
+            : this._resolveUnlockMediaPath();
+        if (!path)
             return;
 
-        if (name.endsWith('.png')) {
+        if (path.endsWith('.png')) {
             const uri = Gio.File.new_for_path(path).get_uri();
             for (const screen of this._screens) {
                 screen.add_child(new St.Widget({
@@ -88,7 +179,7 @@ export class LockBackground {
         if (!this._video)
             return;
         const shield = this._shell.screenShield;
-        if (!this._dialog?.mapped || shield?._longLightbox?.active ||
+        if (!this._host?.mapped || shield?._longLightbox?.active ||
             shield?._shortLightbox?.active || !this._screens.length) {
             this._stop();
             return;
@@ -155,6 +246,8 @@ export class LockBackground {
         this._stop();
         if (removeLayer)
             this._layer?.destroy();
+        this._mode = null;
+        this._host = null;
         this._layer = null;
         this._dialog = null;
         this._screens = [];

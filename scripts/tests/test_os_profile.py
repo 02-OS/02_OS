@@ -914,6 +914,8 @@ class OSProfileTests(unittest.TestCase):
             "usr/local/bin/02os-configure-boot-loader",
             "usr/local/bin/02os-appearance",
             "usr/share/applications/02os-appearance.desktop",
+            "usr/local/libexec/02os-login-media-helper",
+            "usr/share/polkit-1/actions/xyz.o2os.LoginScreenMedia.policy",
             "usr/local/bin/02os-oobe",
             "etc/xdg/autostart/02os-oobe.desktop",
             "usr/share/glib-2.0/schemas/org.gnome.shell.extensions.02-agent-status.gschema.xml",

@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE policyconfig PUBLIC
+ "-//freedesktop//DTD PolicyKit Policy Configuration 1.0//EN"
+ "http://www.freedesktop.org/standards/PolicyKit/1/policyconfig.dtd">
+<!--
+  PolicyKit action definition for updating the 02_OS GDM login-screen media.
+  Invoked by 02 Appearance after unprivileged FFmpeg validation/normalization.
+-->
+<policyconfig>
+  <vendor>02_OS</vendor>
+  <vendor_url>https://github.com/02-OS/02_OS</vendor_url>
+  <icon_name>preferences-desktop-theme</icon_name>
+
+  <action id="xyz.o2os.login-screen.media">
+    <description>Update the 02_OS login screen background</description>
+    <message>Authentication is required to change the login screen shown after boot</message>
+    <defaults>
+      <allow_any>no</allow_any>
+      <allow_inactive>no</allow_inactive>
+      <allow_active>auth_admin_keep</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/local/libexec/02os-login-media-helper</annotate>
+    <annotate key="org.freedesktop.policykit.exec.allow_gui">false</annotate>
+  </action>
+</policyconfig>
