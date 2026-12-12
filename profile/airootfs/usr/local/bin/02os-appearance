@@ -4,6 +4,7 @@
 import argparse
 import configparser
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -11,6 +12,8 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
+import uuid
 from xml.sax.saxutils import escape as _xml_escape
 
 
@@ -66,6 +69,7 @@ MANAGED_CSS_BLOCK_RE = re.compile(
 )
 CHARSET_LINE_RE = re.compile(r"^(@charset\s+[^;]+;\r?\n)", re.IGNORECASE)
 
+SCHEMA_LOCK = "org.gnome.shell.extensions.o2os-lock-screen"
 SCHEMA_DOCK = "org.gnome.shell.extensions.dash-to-dock"
 SCHEMA_POP = "org.gnome.shell.extensions.pop-shell"
 SCHEMA_LAYOUT = "org.gnome.shell.extensions.o2os-layout"
@@ -84,7 +88,9 @@ EXT_SHELL_THEME = "02-shell-theme@02os"
 EXT_PANEL_LAYOUT = "02-panel-layout@02os"
 EXT_SNAP_LAYOUT = "02-snap-layout@02os"
 
-CORE_O2OS_EXTENSIONS = (EXT_SHELL_THEME, EXT_PANEL_LAYOUT, EXT_SNAP_LAYOUT)
+EXT_LOCK_SCREEN = "02-lock-screen@02os"
+
+CORE_O2OS_EXTENSIONS = (EXT_SHELL_THEME, EXT_PANEL_LAYOUT, EXT_SNAP_LAYOUT, EXT_LOCK_SCREEN)
 
 DBUS_DEST_CANDIDATES = ("xyz.o2os.DesktopControl", "org.gnome.Shell")
 DBUS_OBJECT_PATH = "/xyz/o2os/DesktopControl"
@@ -113,12 +119,111 @@ DOCK_BG_LIGHT = "rgb(241,245,249)"
 
 SECTIONS = (
     ("themes", "Themes", "preferences-desktop-theme-symbolic"),
+    ("lock-screen", "Lock Screen", "system-lock-screen-symbolic"),
     ("dock", "Taskbar & Dock", "preferences-desktop-display-symbolic"),
     ("topbar", "Top Bar & Status", "preferences-system-time-symbolic"),
     ("windows", "Windows & Layout", "view-grid-symbolic"),
     ("motion", "Motion & Effects", "starred-symbolic"),
     ("power", "Power & Awake", "preferences-system-power-symbolic"),
 )
+
+
+LOCK_MEDIA = {
+    "image": ("PNG, JPEG or WebP", ("png", "jpg", "jpeg", "webp"), "png_pipe,jpeg_pipe,webp_pipe"),
+    "video": ("MP4, MOV, MKV or WebM", ("mp4", "mov", "mkv", "webm"), "mov,matroska"),
+}
+LOCK_VIDEO_SECONDS = 20
+
+
+def lock_media_path(root, name):
+    """Only resolve private copies created by the importer."""
+    if re.fullmatch(r"[0-9a-f]{32}\.(png|webm)", name):
+        path = root / name
+        if not path.is_symlink() and path.is_file():
+            return path
+    return None
+
+
+def prepare_lock_media(source, kind, root):
+    """Validate the actual container and decode into a private, bounded copy."""
+    source = Path(source).absolute()
+    if not source.is_file() or kind not in LOCK_MEDIA:
+        raise ValueError("Choose a local image or video file.")
+    label, _, formats = LOCK_MEDIA[kind]
+    options = ["-v", "error", "-protocol_whitelist", "file", "-format_whitelist", formats]
+    try:
+        probe = subprocess.run(
+            ["ffprobe", *options, "-select_streams", "V:0", "-show_entries",
+             "stream=width,height,duration:format=format_name,duration", "-of", "json", str(source)],
+            capture_output=True, timeout=12, check=True,
+        )
+        info = json.loads(probe.stdout)
+        stream = info["streams"][0]
+        container = info["format"]
+        if (not set(container["format_name"].split(",")).intersection(formats.split(","))
+                or not 0 < stream["width"] * stream["height"] <= 50_000_000):
+            raise ValueError
+        if kind == "video":
+            duration = max(float(s["duration"]) for s in (stream, container)
+                           if s.get("duration") not in (None, "N/A"))
+            if not math.isfinite(duration) or duration <= 0:
+                raise ValueError
+    except FileNotFoundError as exc:
+        raise ValueError("Install FFmpeg to import lock screen media.") from exc
+    except (OSError, subprocess.SubprocessError, KeyError, IndexError, ValueError) as exc:
+        raise ValueError(f"Choose a readable {label} file.") from exc
+
+    if kind == "video":
+        if duration > LOCK_VIDEO_SECONDS:
+            raise ValueError(f"Choose a video no longer than {LOCK_VIDEO_SECONDS} seconds.")
+        suffix = ".webm"
+        encode = [
+            "-t", str(LOCK_VIDEO_SECONDS), "-frames:v", str(24 * LOCK_VIDEO_SECONDS),
+            "-vf", "fps=24,scale='min(iw,1280)':'min(ih,720)':force_original_aspect_ratio=decrease:"
+                   "force_divisible_by=2,setsar=1",
+            "-c:v", "libvpx", "-pix_fmt", "yuv420p", "-deadline", "realtime",
+            "-cpu-used", "5", "-threads", "3", "-b:v", "2300k",
+        ]
+    else:
+        suffix = ".png"
+        encode = [
+            "-frames:v", "1", "-vf",
+            "scale='min(iw,3840)':'min(ih,3840)':force_original_aspect_ratio=decrease,setsar=1",
+            "-c:v", "png", "-pix_fmt", "rgba", "-update", "1",
+        ]
+
+    name = uuid.uuid4().hex + suffix
+    root.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=root) as tmp:
+        output = Path(tmp) / name
+        try:
+            subprocess.run(
+                ["ffmpeg", "-nostdin", "-xerror", *options, "-i", str(source), "-map", "0:V:0",
+                 "-an", "-sn", "-dn", "-map_metadata", "-1", "-map_chapters", "-1",
+                 *encode, str(output)], capture_output=True, timeout=90, check=True,
+            )
+        except (OSError, subprocess.SubprocessError) as exc:
+            raise ValueError("Could not prepare this file. Try a different one.") from exc
+        if not output.is_file() or output.stat().st_size == 0:
+            raise ValueError("This file has no usable frames.")
+        output.chmod(0o600)
+        output.replace(root / name)
+    return name
+
+
+def save_lock_media(settings, root, name):
+    """Change just the lock-screen setting. Retire only the previous managed copy."""
+    previous = settings.get_string("media")
+    if name and not lock_media_path(root, name):
+        return False
+    saved = settings.set_string("media", name)
+    obsolete = lock_media_path(root, previous if saved else name)
+    if obsolete and previous != name:
+        try:
+            obsolete.unlink()
+        except OSError:
+            pass  # The active selection has already been saved.
+    return saved
 
 
 def _esc(text):
@@ -633,6 +738,17 @@ def collect_status(config_dir=None):
 
 
 APP_CSS = """
+.lock-preview {
+    background: #000;
+    color: white;
+    border-radius: 14px;
+}
+.lock-preview label {
+    font-weight: 700;
+    font-size: 38px;
+    text-shadow: 0 1px 6px rgba(0, 0, 0, 0.55);
+}
+
 .o2-sidebar {
   padding: 6px 8px;
 }
@@ -959,6 +1075,10 @@ def launch_gui(data_dir=None, config_dir=None):
             self._s_agent = open_schema(SCHEMA_AGENT)
             self._s_power = open_schema(SCHEMA_POWER)
             self._s_session = open_schema(SCHEMA_SESSION)
+            self._s_lock = open_schema(SCHEMA_LOCK)
+            self._lock_dir = Path(GLib.get_user_data_dir()) / "02os" / "lock-screen"
+            self._lock_stream = None
+            self._closed = False
 
             self._toast_overlay = Adw.ToastOverlay()
             self.set_content(self._toast_overlay)
@@ -1027,6 +1147,7 @@ def launch_gui(data_dir=None, config_dir=None):
             reset_btn = Gtk.Button(label="Reset")
             reset_btn.set_tooltip_text("Restore active preset defaults (window buttons on right)")
             reset_btn.connect("clicked", self._on_reset_clicked)
+            self._reset_btn = reset_btn
             content_header.pack_end(reset_btn)
             content_toolbar.add_top_bar(content_header)
 
@@ -1034,6 +1155,7 @@ def launch_gui(data_dir=None, config_dir=None):
             self._stack.set_transition_type(Gtk.StackTransitionType.CROSSFADE)
             self._stack.set_transition_duration(140)
             self._stack.add_named(self._build_themes_page(), "themes")
+            self._stack.add_named(self._build_lock_page(), "lock-screen")
             self._stack.add_named(self._build_dock_page(), "dock")
             self._stack.add_named(self._build_topbar_page(), "topbar")
             self._stack.add_named(self._build_windows_page(), "windows")
@@ -1053,6 +1175,8 @@ def launch_gui(data_dir=None, config_dir=None):
             self._sync_from_system()
 
         def _on_close_request(self, _win):
+            self._closed = True
+            self._stop_lock_preview()
             if self._sync_idle_id:
                 GLib.source_remove(self._sync_idle_id)
                 self._sync_idle_id = 0
@@ -1098,6 +1222,7 @@ def launch_gui(data_dir=None, config_dir=None):
         def _on_nav_selected(self, _listbox, row):
             if row is None:
                 return
+            self._reset_btn.set_visible(row._section_key != "lock-screen")
             self._stack.set_visible_child_name(row._section_key)
             self._content_title.set_title(row._section_title)
             self._content_page.set_title(row._section_title)
@@ -1125,6 +1250,147 @@ def launch_gui(data_dir=None, config_dir=None):
             except Exception as exc:
                 self._toast(f"Failed to update {label or key}: {exc}")
                 return False
+
+        def _build_lock_page(self):
+            page = Adw.PreferencesPage()
+            preview = make_group("Lock Screen", "Your wallpaper and sign-in screen stay separate.")
+            frame = Gtk.AspectFrame(ratio=16 / 9, obey_child=False, height_request=170)
+            canvas = Gtk.Overlay(overflow=Gtk.Overflow.HIDDEN)
+            canvas.add_css_class("lock-preview")
+            # Overlay children do not request the full resolution of the original.
+            canvas.set_child(Gtk.Box())
+            self._lock_picture = Gtk.Picture(content_fit=Gtk.ContentFit.COVER, opacity=0.74)
+            canvas.add_overlay(self._lock_picture)
+            self._lock_clock = Gtk.Label(halign=Gtk.Align.CENTER, valign=Gtk.Align.CENTER)
+            canvas.add_overlay(self._lock_clock)
+            frame.set_child(canvas)
+            preview.add(frame)
+            page.add(preview)
+
+            self._lock_options = make_group("Background")
+            self._lock_spinner = Gtk.Spinner()
+            self._lock_options.set_header_suffix(self._lock_spinner)
+            for kind, title, subtitle, icon in (
+                ("image", "Image", LOCK_MEDIA["image"][0], "image-x-generic-symbolic"),
+                ("video", "Video", "Up to 20 seconds · Loops without sound", "video-x-generic-symbolic"),
+            ):
+                row = Adw.ActionRow(title=title, subtitle=subtitle)
+                row.add_prefix(Gtk.Image(icon_name=icon))
+                button = Gtk.Button(label="Choose…", valign=Gtk.Align.CENTER)
+                button.set_tooltip_text(f"Choose {title.lower()} for the lock screen")
+                button.connect("clicked", self._choose_lock_media, kind)
+                row.add_suffix(button)
+                row.set_activatable_widget(button)
+                self._lock_options.add(row)
+            black = Adw.ActionRow(title="Solid Black", subtitle="Default lock screen")
+            black.add_prefix(Gtk.Image(icon_name="system-lock-screen-symbolic"))
+            self._lock_reset = Gtk.Button(label="Use Black", valign=Gtk.Align.CENTER)
+            self._lock_reset.connect("clicked", lambda _btn: self._apply_lock_media(""))
+            black.add_suffix(self._lock_reset)
+            black.set_activatable_widget(self._lock_reset)
+            self._lock_options.add(black)
+            page.add(self._lock_options)
+
+            if self._s_lock:
+                handler = self._s_lock.connect("changed::media", lambda *_: self._refresh_lock_preview())
+                self._settings_signals.append((self._s_lock, handler))
+            self._lock_picture.connect("map", lambda *_: self._refresh_lock_preview())
+            self._lock_picture.connect("unmap", lambda *_: self._stop_lock_preview())
+            return page
+
+        def _sync_lock_controls(self):
+            warning = ""
+            if not self._s_lock:
+                warning = "Install the 02 Lock Screen extension to use these controls."
+            elif not self._s_lock.is_writable("media"):
+                warning = "Your administrator has locked this setting."
+            elif self._s_shell and (
+                self._s_shell.get_boolean("disable-user-extensions")
+                or EXT_LOCK_SCREEN in self._s_shell.get_strv("disabled-extensions")
+                or EXT_LOCK_SCREEN not in self._s_shell.get_strv("enabled-extensions")
+            ):
+                warning = "Enable 02 Lock Screen in the Extensions app to use this background."
+            self._lock_options.set_description(warning)
+            self._lock_options.set_sensitive(not warning and not self._lock_spinner.get_spinning())
+
+        def _stop_lock_preview(self):
+            if self._lock_stream:
+                self._lock_stream.pause()
+                self._lock_stream.clear()
+                self._lock_stream = None
+            self._lock_picture.set_paintable(None)
+
+        def _refresh_lock_preview(self):
+            self._stop_lock_preview()
+            if not self._lock_picture.get_mapped():
+                return
+            self._lock_clock.set_label(GLib.DateTime.new_now_local().format("%H:%M"))
+            name = self._s_lock.get_string("media") if self._s_lock else ""
+            path = lock_media_path(self._lock_dir, name)
+            self._lock_reset.set_sensitive(bool(name))
+            if path is None:
+                status = "Solid Black" if not name else "File unavailable · Solid Black"
+            elif path.suffix == ".png":
+                self._lock_picture.set_filename(str(path))
+                status = "Image"
+            else:
+                self._lock_stream = Gtk.MediaFile.new_for_filename(str(path))
+                self._lock_stream.set_muted(True)
+                self._lock_stream.set_loop(True)
+                self._lock_picture.set_paintable(self._lock_stream)
+                self._lock_stream.play()
+                status = "Video"
+            self._lock_options.set_title(f"Background · {status}")
+
+        def _choose_lock_media(self, _button, kind):
+            label, suffixes, _ = LOCK_MEDIA[kind]
+            file_filter = Gtk.FileFilter()
+            file_filter.set_name(label)
+            for suffix in suffixes:
+                file_filter.add_suffix(suffix)
+            filters = Gio.ListStore.new(Gtk.FileFilter)
+            filters.append(file_filter)
+            dialog = Gtk.FileDialog(title=f"Choose a lock screen {kind}", filters=filters)
+            dialog.open(self, None, self._lock_file_chosen, kind)
+
+        def _lock_file_chosen(self, dialog, result, kind):
+            try:
+                source = dialog.open_finish(result).get_path()
+            except GLib.Error as error:
+                if not error.matches(Gtk.dialog_error_quark(), Gtk.DialogError.DISMISSED):
+                    self._toast("Could not open the file picker.")
+                return
+            if not source:
+                self._toast("Choose a file stored on this computer.")
+                return
+            self._lock_spinner.start()
+            self._lock_options.set_sensitive(False)
+
+            def prepare():
+                try:
+                    name = prepare_lock_media(source, kind, self._lock_dir)
+                except (ValueError, OSError) as error:
+                    message = str(error) if isinstance(error, ValueError) else "Could not save this file."
+                    GLib.idle_add(self._apply_lock_media, "", message)
+                else:
+                    GLib.idle_add(self._apply_lock_media, name)
+
+            threading.Thread(target=prepare, daemon=True).start()
+
+        def _apply_lock_media(self, name, error=None):
+            if self._closed:
+                if name:
+                    (self._lock_dir / name).unlink(missing_ok=True)
+                return GLib.SOURCE_REMOVE
+            self._lock_spinner.stop()
+            self._sync_lock_controls()
+            if error:
+                self._toast(error)
+            elif save_lock_media(self._s_lock, self._lock_dir, name):
+                self._toast("Lock screen updated" if name else "Restored solid black")
+            else:
+                self._toast("Could not update your lock screen.")
+            return GLib.SOURCE_REMOVE
 
         # ── Section 1: Themes ─────────────────────────────────────────────
         def _build_themes_page(self):
@@ -1768,6 +2034,7 @@ def launch_gui(data_dir=None, config_dir=None):
             self._syncing = True
             try:
                 self._sync_card_selection()
+                self._sync_lock_controls()
 
                 if self._s_wm:
                     side = button_side_from_layout(self._s_wm.get_string("button-layout"))

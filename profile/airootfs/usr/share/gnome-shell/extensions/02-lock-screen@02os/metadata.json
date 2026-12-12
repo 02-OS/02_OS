@@ -1,0 +1,9 @@
+{
+  "uuid": "02-lock-screen@02os",
+  "name": "02 Lock Screen",
+  "description": "Shows a black background, a still image or a muted video behind the GNOME lock screen.",
+  "shell-version": ["51"],
+  "session-modes": ["user", "unlock-dialog"],
+  "settings-schema": "org.gnome.shell.extensions.o2os-lock-screen",
+  "version": 1
+}

@@ -172,6 +172,12 @@ def squircle_card(bg_id, inner_art):
   <rect x="36" y="36" width="440" height="440" rx="104" ry="104" fill="none" stroke="url(#specular-rim)" stroke-width="2.5"/>
 """
 
+def render_app_icon(defs, background, art):
+    """A null background keeps the launcher silhouette and transparent corners."""
+    body = art.strip() if background is None else squircle_card(background, art)
+    return wrap_svg(defs, body)
+
+
 def generate_browser_icons_at(base_dir):
     """Update only browser art and aliases, preserving all other theme files."""
     apps_dir = os.path.join(base_dir, "scalable", "apps")
@@ -179,7 +185,7 @@ def generate_browser_icons_at(base_dir):
     for name, (defs, background, art) in get_browser_icons().items():
         path = os.path.join(apps_dir, f"{name}.svg")
         with open(path, "w") as icon:
-            icon.write(wrap_svg(defs, squircle_card(background, art)))
+            icon.write(render_app_icon(defs, background, art))
     for name, target in BROWSER_ICON_ALIASES.items():
         path = os.path.join(apps_dir, name)
         if os.path.lexists(path):
@@ -200,8 +206,11 @@ def generate_theme_at(base_dir):
     os.makedirs(apps_dir, exist_ok=True)
     apps = get_app_icons()
     for name, (d, bg, art) in apps.items():
-        svg_content = wrap_svg(d, squircle_card(bg, art))
+        svg_content = render_app_icon(d, bg, art)
         filepath = os.path.join(apps_dir, f"{name}.svg")
+        # An older theme linked Console and Files to Kitty and Thunar.
+        if os.path.islink(filepath):
+            os.unlink(filepath)
         with open(filepath, "w") as f:
             f.write(svg_content)
 
@@ -225,13 +234,11 @@ def generate_theme_at(base_dir):
         "distributor-logo.svg": "02os-logo.svg",
         "archlinux-logo.svg": "02os-logo.svg",
         "org.xfce.thunar.svg": "thunar.svg",
-        "system-file-manager.svg": "thunar.svg",
-        "nautilus.svg": "thunar.svg",
-        "org.gnome.Nautilus.svg": "thunar.svg",
-        "file-manager.svg": "thunar.svg",
-        "org.gnome.Console.svg": "kitty.svg",
-        "terminal.svg": "kitty.svg",
-        "utilities-terminal.svg": "kitty.svg",
+        "system-file-manager.svg": "org.gnome.Nautilus.svg",
+        "nautilus.svg": "org.gnome.Nautilus.svg",
+        "file-manager.svg": "org.gnome.Nautilus.svg",
+        "terminal.svg": "org.gnome.Console.svg",
+        "utilities-terminal.svg": "org.gnome.Console.svg",
         "xfce4-terminal.svg": "kitty.svg",
         "xterm.svg": "kitty.svg",
         "firefox-developer-edition.svg": "firefox.svg",
@@ -264,6 +271,7 @@ def generate_theme_at(base_dir):
         "system-info.svg": "fastfetch.svg",
         "utilities-system-monitor.svg": "fastfetch.svg",
         "gnome-system-monitor.svg": "fastfetch.svg",
+        "org.gnome.Settings.svg": "gnome-control-center.svg",
         "preferences-system.svg": "gnome-control-center.svg",
         "systemsettings.svg": "gnome-control-center.svg",
         "settings.svg": "gnome-control-center.svg",

@@ -1,10 +1,17 @@
 [org/gnome/desktop/background]
-picture-uri='file:///usr/share/backgrounds/02os/desktop.jpg'
-picture-uri-dark='file:///usr/share/backgrounds/02os/desktop.jpg'
-picture-options='zoom'
+picture-uri=''
+picture-uri-dark=''
+picture-options='none'
+primary-color='#101722'
+secondary-color='#101722'
+color-shading-type='solid'
 
 [org/gnome/desktop/screensaver]
-picture-uri='file:///usr/share/backgrounds/02os/portal-halo.png'
+picture-uri=''
+picture-options='none'
+primary-color='#000000'
+secondary-color='#000000'
+color-shading-type='solid'
 lock-enabled=true
 lock-delay=uint32 0
 
@@ -54,7 +61,7 @@ toggle-tiled-right=@as []
 disable-user-extensions=false
 welcome-dialog-last-shown-version='99.0'
 favorite-apps=['02os-install.desktop','org.gnome.Nautilus.desktop','google-chrome.desktop','org.gnome.Console.desktop','org.gnome.Settings.desktop']
-enabled-extensions=['dash-to-dock@micxgx.gmail.com','pop-shell@system76.com','flourish@orsso.github.io','compiz-windows-effect@hermes83.github.com','02-index-phase@02os','02-agent-status@02os','02-shell-theme@02os','02-panel-layout@02os','02-snap-layout@02os']
+enabled-extensions=['dash-to-dock@micxgx.gmail.com','pop-shell@system76.com','flourish@orsso.github.io','compiz-windows-effect@hermes83.github.com','02-index-phase@02os','02-agent-status@02os','02-shell-theme@02os','02-panel-layout@02os','02-snap-layout@02os','02-lock-screen@02os']
 
 [org/gnome/shell/keybindings]
 toggle-message-tray=['<Super>v']

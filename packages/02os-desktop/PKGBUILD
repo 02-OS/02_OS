@@ -5,7 +5,7 @@ pkgdesc='02_OS GNOME first-party extensions, visual assets and desktop defaults'
 arch=('any')
 url='https://github.com/02-OS/02_OS'
 license=('LicenseRef-02OS')
-depends=('dconf' 'gnome-shell' 'gtk3' 'gtk4' 'libadwaita' 'plymouth' 'python' 'python-gobject' 'zram-generator')
+depends=('dconf' 'ffmpeg' 'gst-plugins-base' 'gst-plugins-good' 'gnome-shell' 'gtk3' 'gtk4' 'libadwaita' 'plymouth' 'python' 'python-gobject' 'zram-generator')
 makedepends=('glib2')
 install=02os-desktop.install
 backup=(
@@ -38,12 +38,12 @@ package() {
         usr/lib/tmpfiles.d/02os-zero-portal.conf \
         usr/share/libalpm/hooks/50-02os-boot-splash.hook \
         usr/share/libalpm/hooks/95-02os-boot-splash-new-kernel.hook \
-        usr/share/gnome-background-properties/02os.xml \
         usr/share/applications/02os-appearance.desktop \
         etc/xdg/autostart/02os-oobe.desktop \
         usr/share/glib-2.0/schemas/org.gnome.shell.extensions.02-agent-status.gschema.xml \
         usr/share/glib-2.0/schemas/org.gnome.shell.extensions.o2os-layout.gschema.xml \
         usr/share/glib-2.0/schemas/org.gnome.shell.extensions.o2os-snap.gschema.xml \
+        usr/share/glib-2.0/schemas/org.gnome.shell.extensions.o2os-lock-screen.gschema.xml \
         usr/share/icons/hicolor/scalable/apps/02os-logo.svg \
         usr/share/pixmaps/02os-logo.svg \
         usr/share/02os/boot-splash.bmp; do
@@ -53,13 +53,13 @@ package() {
         usr/local/bin/02os-appearance usr/local/bin/02os-oobe usr/local/bin/02os-check-installed-session; do
         install -Dm755 "$overlay/$path" "$pkgdir/$path"
     done
-    for path in usr/share/icons/02-OS usr/share/backgrounds/02os \
+    for path in usr/share/icons/02-OS \
         usr/share/02os/appearance usr/share/gnome-shell/theme/02os \
         usr/share/gnome-control-center/keybindings \
         etc/skel/.config/gtk-3.0 etc/skel/.config/gtk-4.0 etc/skel/.config/gnome-shell \
         usr/local/lib/02os-oobe \
         usr/share/plymouth/themes/02-zero-portal \
-        usr/share/gnome-shell/extensions/{02-zero-portal,02-index-phase,02-agent-status,02-shell-theme,02-panel-layout,02-snap-layout}@02os; do
+        usr/share/gnome-shell/extensions/{02-zero-portal,02-index-phase,02-agent-status,02-shell-theme,02-panel-layout,02-snap-layout,02-lock-screen}@02os; do
         install -d "$pkgdir/$path"
         # Input is a clean Git archive. Generated caches are recreated below.
         cp -a "$overlay/$path/." "$pkgdir/$path/"

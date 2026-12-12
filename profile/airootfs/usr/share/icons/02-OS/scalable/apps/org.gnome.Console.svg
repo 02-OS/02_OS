@@ -1,1 +1,19 @@
-kitty.svg
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="100%" height="100%">
+  <defs>
+    <linearGradient id="console-frame" x1="0" y1="0" x2="0" y2="1">
+      <stop stop-color="#acbfd2"/>
+      <stop offset="1" stop-color="#4a5d75"/>
+    </linearGradient>
+    <linearGradient id="console-screen" x1="0" y1="0" x2="1" y2="1">
+      <stop stop-color="#27354a"/>
+      <stop offset="1" stop-color="#09121f"/>
+    </linearGradient>
+  </defs>
+  <rect x="34" y="62" width="444" height="388" rx="72" fill="url(#console-frame)"/>
+    <rect x="48" y="76" width="416" height="352" rx="58" fill="url(#console-screen)"/>
+    <g fill="none" stroke-linecap="round" stroke-linejoin="round" stroke-width="34">
+      <path d="M136 179L215 249L136 319" stroke="#f5faff"/>
+      <path d="M261 320H365" stroke="#46daff"/>
+    </g>
+</svg>
