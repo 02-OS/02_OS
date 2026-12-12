@@ -381,6 +381,72 @@ rewrite_preset() {
           active_order[++num_active] = "fallback_options"
         }
         active["fallback_options"] = fb_opts
+      } else if (default_image != "") {
+        # Non-UKI presets (default_image without default_uki): ensure a separate
+        # non-autodetect fallback initramfs is built for kernel-update recovery,
+        # while keeping fallback_uki commented out.
+        if (length(default_image) >= 4 && substr(default_image, length(default_image) - 3) == ".img") {
+          desired_fb_img = substr(default_image, 1, length(default_image) - 4) "-fallback.img"
+        } else {
+          desired_fb_img = default_image "-fallback"
+        }
+        uncomment["fallback_config"] = 1
+        uncomment["fallback_image"] = 1
+        uncomment["fallback_options"] = 1
+        for (i = 1; i <= n; i++) {
+          if (lines[i] ~ /^[[:space:]]*#[[:space:]]*[A-Za-z0-9_]+=/) {
+            h = index(lines[i], "#")
+            indent = substr(lines[i], 1, h - 1)
+            after_h = ltrim(substr(lines[i], h + 1))
+            eq = index(after_h, "=")
+            k = substr(after_h, 1, eq - 1)
+            rest = substr(after_h, eq + 1)
+            if ((k in uncomment) && !(k in active)) {
+              lines[i] = indent k "=" rest
+              active[k] = unquote(rest)
+              active_order[++num_active] = k
+            }
+          }
+        }
+        cur_fb_img = ("fallback_image" in active) ? active["fallback_image"] : ""
+        if (cur_fb_img == "" || cur_fb_img == default_image) {
+          if ("fallback_image" in active) {
+            for (i = 1; i <= n; i++) {
+              if (is_active_key(lines[i], "fallback_image")) {
+                lines[i] = "fallback_image=" quoted(desired_fb_img)
+              }
+            }
+          } else {
+            lines[++n] = "fallback_image=" quoted(desired_fb_img)
+            active_order[++num_active] = "fallback_image"
+          }
+          active["fallback_image"] = desired_fb_img
+        }
+        for (i = 1; i <= n; i++) {
+          if (lines[i] !~ /^[[:space:]]*#/ && lines[i] ~ /^[[:space:]]*PRESETS=\([^)]*\)/) {
+            rp = index(lines[i], ")")
+            head = substr(lines[i], 1, rp - 1)
+            tail = substr(lines[i], rp + 1)
+            if (index(head, "default") > 0 && index(head, "fallback") == 0) {
+              lines[i] = rtrim(head) " " sq "fallback" sq ")" tail
+            }
+          }
+        }
+        fb_opts = ("fallback_options" in active) ? strip_splash_flags(active["fallback_options"]) : ""
+        if (index(fb_opts, "-S autodetect") == 0) {
+          fb_opts = trim("-S autodetect " fb_opts)
+        }
+        if ("fallback_options" in active) {
+          for (i = 1; i <= n; i++) {
+            if (is_active_key(lines[i], "fallback_options")) {
+              lines[i] = "fallback_options=" quoted(fb_opts)
+            }
+          }
+        } else {
+          lines[++n] = "fallback_options=" quoted(fb_opts)
+          active_order[++num_active] = "fallback_options"
+        }
+        active["fallback_options"] = fb_opts
       }
 
       for (i = 1; i <= n; i++) {
