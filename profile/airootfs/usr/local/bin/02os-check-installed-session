@@ -208,6 +208,7 @@ def check_boot_splash(root):
                     f"{preset.name} {key} embeds a UKI --splash bitmap (duplicates full-screen Plymouth splash)"
                 )
         default_uki = _active_assignment(text, "default_uki")
+        default_image = _active_assignment(text, "default_image")
         if default_uki:
             fallback_uki = _active_assignment(text, "fallback_uki")
             if not fallback_uki or fallback_uki == default_uki:
@@ -225,6 +226,16 @@ def check_boot_splash(root):
                 raise ValueError(f"{preset.name} fallback is not built without autodetect")
             if "--splash" in fallback_options:
                 raise ValueError(f"{preset.name} fallback_options embeds a UKI --splash bitmap")
+        elif default_image:
+            fallback_image = _active_assignment(text, "fallback_image")
+            if not fallback_image or fallback_image == default_image:
+                raise ValueError(f"{preset.name} has no separate fallback initramfs image")
+            presets_line = _active_assignment(text, "PRESETS")
+            if presets_line and "fallback" not in presets_line:
+                raise ValueError(f"{preset.name} PRESETS does not enable fallback")
+            fallback_options = _active_assignment(text, "fallback_options") or ""
+            if "-S autodetect" not in fallback_options:
+                raise ValueError(f"{preset.name} fallback is not built without autodetect")
     return f"splash-presets:{len(presets)}"
 
 

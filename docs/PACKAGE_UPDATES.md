@@ -159,13 +159,11 @@ Retain a known-good bootable installer or Arch rescue USB and retain the last
 verified packages, their signatures, and the relevant configuration backups.
 Record the target EFI mount and root device layout before testing a kernel
 change. In a disposable VM first validate normal boot, then make the new entry
-unusable and exercise recovery. `02os-apply-boot-splash` enables the fallback UKI when the installed preset
-has a default UKI and the fallback lines are commented out. The fallback image
+unusable and exercise recovery. `02os-apply-boot-splash` enables the `-S autodetect` fallback preset for both UKI (`fallback_uki`) and non-UKI (`fallback_image`) configurations when commented out, and `archinstall_plugin.py` creates a matching `02_OS (<kernel>, fallback)` systemd-boot BLS entry for non-UKI UEFI installs. The fallback image
 is a different file from the default image and is built with `-S autodetect`,
 so a broken default image does not remove the fallback entry. At the
-systemd-boot menu, choose the fallback entry. This preset behavior is covered
-by a unit test. A boot of a deliberately unusable update in an installed VM
-has not been run here.
+systemd-boot menu (hold `Space` during power-on), choose the fallback entry,
+rebuild with `sudo mkinitcpio -P`, and reboot into the repaired default entry.
 
 If there is no working entry, boot the verified rescue image in UEFI mode.
 Identify the VM's root and EFI partitions with `lsblk -f` and the installed

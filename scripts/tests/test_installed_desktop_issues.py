@@ -378,6 +378,51 @@ fallback_options="-S autodetect"
             self.assertEqual(syntax.returncode, 0, syntax.stderr)
             self.assertEqual(self.session.check_boot_splash(root), "splash-presets:1")
 
+    def test_non_uki_commented_fallback_enables_fallback_image_and_bls_entry(self):
+        non_uki_default_only = """\
+# mkinitcpio preset file for the 'linux' package
+ALL_kver="/boot/vmlinuz-linux"
+PRESETS=('default')
+default_image="/boot/initramfs-linux.img"
+#fallback_image="/boot/initramfs-linux-fallback.img"
+#fallback_uki="/efi/EFI/Linux/arch-linux-fallback.efi"
+#fallback_options="-S autodetect"
+"""
+        with tempfile.TemporaryDirectory(prefix="02os-non-uki-fb-") as tmp:
+            root = Path(tmp)
+            splash = root / "usr/share/02os/boot-splash.bmp"
+            splash.parent.mkdir(parents=True)
+            shutil.copyfile(OVERLAY / "usr/share/02os/boot-splash.bmp", splash)
+            preset = root / "etc/mkinitcpio.d/linux.preset"
+            preset.parent.mkdir(parents=True)
+            preset.write_text(non_uki_default_only, encoding="utf-8")
+            result = subprocess.run([str(SPLASH_SCRIPT), str(root)], text=True, capture_output=True, timeout=10)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            text = preset.read_text(encoding="utf-8")
+            self.assertIn("PRESETS=('default' 'fallback')", text)
+            self.assertIn('fallback_image="/boot/initramfs-linux-fallback.img"', text)
+            self.assertIn('fallback_options="-S autodetect"', text)
+            self.assertIn('#fallback_uki="/efi/EFI/Linux/arch-linux-fallback.efi"', text)
+            syntax = subprocess.run(["bash", "-n", str(preset)], text=True, capture_output=True, timeout=10)
+            self.assertEqual(syntax.returncode, 0, syntax.stderr)
+            self.assertEqual(self.session.check_boot_splash(root), "splash-presets:1")
+
+        plugin_mod = load_module(OVERLAY / "usr/local/share/02os/archinstall_plugin.py", "archinstall_plugin_fb_test")
+        entry = (
+            "title 02_OS (linux)\n"
+            "linux /vmlinuz-linux\n"
+            "initrd /amd-ucode.img\n"
+            "initrd /initramfs-linux.img\n"
+            "options root=PARTUUID=1234 rw quiet splash\n"
+        )
+        fb = plugin_mod.build_systemd_fallback_entry_text(entry, "linux")
+        self.assertIsNotNone(fb)
+        self.assertIn("title 02_OS (linux, fallback)\n", fb)
+        self.assertIn("initrd /amd-ucode.img\n", fb)
+        self.assertIn("initrd /initramfs-linux-fallback.img\n", fb)
+        self.assertNotIn("initramfs-linux.img", fb)
+        self.assertIn("options root=PARTUUID=1234 rw quiet splash\n", fb)
+
     def test_boot_uki_places_fallback_in_boot_not_efi_and_preserves_inline_comment(self):
         boot_uki = """\
 PRESETS=('default') # archinstall default

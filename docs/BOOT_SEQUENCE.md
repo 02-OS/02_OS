@@ -21,7 +21,7 @@ Audit baseline captured on physical Acer laptop (`INSYDE UEFI 2.70`, AMD Lucienn
 ## Accessing Recovery, Fallback Kernel, and Firmware Setup
 
 Hiding the menu on normal startup does **not** remove recovery entries:
-- **Separate fallback UKI (`-S autodetect`)** is automatically generated alongside `default_uki` in the same directory (e.g. `/boot/EFI/Linux/arch-linux-fallback.efi`).
+- **Separate fallback recovery image (`-S autodetect`)** is automatically generated alongside the default image for both UKI (`/boot/EFI/Linux/arch-linux-fallback.efi`) and non-UKI BLS (`/boot/initramfs-linux-fallback.img` + `02_OS (linux, fallback)` loader entry) installs. After booting the fallback entry, repair the default image with `sudo mkinitcpio -P && sudo reboot`.
 - **From power-on:** Hold **`Space`** (or press `Space` / `Down` during firmware handoff) to open the `systemd-boot` menu with `02_OS`, fallback recovery entry, and `Reboot Into Firmware Interface`.
 - **From a running session:**
   - Show menu once on next reboot: `systemctl reboot --boot-loader-menu=5`

@@ -378,6 +378,16 @@ class Plugin:
                        retitle_owned_boot_text(original, parameters, selected))
             if updated != original:
                 path.write_text(updated)
+            if selected == "systemd" and not uki_enabled:
+                stem = path.stem
+                prefix = f"{installation.init_time}_"
+                kernel = stem[len(prefix):] if stem.startswith(prefix) else ""
+                if kernel:
+                    fallback_path = path.with_name(f"{stem}-fallback.conf")
+                    if not fallback_path.exists() and not fallback_path.is_symlink():
+                        fb_text = build_systemd_fallback_entry_text(updated, kernel)
+                        if fb_text:
+                            fallback_path.write_text(fb_text, encoding="utf-8")
         if selected == "systemd":
             loader_paths = []
             if boot is not None and getattr(boot, "relative_mountpoint", None) is not None:
@@ -660,6 +670,33 @@ def retitle_owned_boot_text(text, kernel_parameters, kind):
             result.append(retitle_boot_text(block) if owns(options) else block)
         return "".join(result)
     return text
+
+
+def build_systemd_fallback_entry_text(entry_text, kernel):
+    """Derive a systemd-boot fallback BLS entry pointing to initramfs-<kernel>-fallback.img."""
+    needle = f"initramfs-{kernel}.img"
+    replacement = f"initramfs-{kernel}-fallback.img"
+    if needle not in entry_text:
+        return None
+    out = []
+    replaced_initrd = False
+    for line in entry_text.splitlines(keepends=True):
+        stripped = line.lstrip(" \t")
+        if stripped.startswith(("title ", "title\t")):
+            nl = "\n" if line.endswith("\n") else ""
+            body = line.rstrip("\r\n")
+            if "fallback" not in body.lower():
+                if body.endswith(")"):
+                    body = body[:-1] + ", fallback)"
+                else:
+                    body = body + " (fallback)"
+            out.append(body + nl)
+        elif stripped.startswith(("initrd ", "initrd\t")) and needle in line:
+            out.append(line.replace(needle, replacement, 1))
+            replaced_initrd = True
+        else:
+            out.append(line)
+    return "".join(out) if replaced_initrd else None
 
 
 def configure_systemd_boot_loader_text(text, timeout="0"):
