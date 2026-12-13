@@ -23,7 +23,12 @@ source=('02os-source.tar.gz')
 sha256sums=('REPLACED_BY_SOURCE_SHA256')
 
 check() {
-    local dir
+    local dir module
+    local lock="$srcdir/02os-source/profile/airootfs/usr/share/gnome-shell/extensions/02-lock-screen@02os"
+    # The two players are loaded dynamically by their respective sessions.
+    for module in background.js loginVideo.js player.js; do
+        [[ -s "$lock/$module" ]] || return 1
+    done
     for dir in "$srcdir/02os-source/profile/airootfs/usr/share/gnome-shell/extensions/"*@02os/schemas; do
         if [[ -d "$dir" ]]; then
             glib-compile-schemas --strict --dry-run "$dir"

@@ -7,6 +7,24 @@ import St from 'gi://St';
 const DEFAULT_LOGIN_DIR = '/var/lib/02os/login-screen';
 const MEDIA_NAME_RE = /^[0-9a-f]{32}\.(png|webm)$/;
 
+function publishedFile(path, type, limit) {
+    try {
+        const info = Gio.File.new_for_path(path).query_info(
+            'standard::type,standard::size,unix::uid,unix::mode',
+            Gio.FileQueryInfoFlags.NOFOLLOW_SYMLINKS, null);
+        if (info.get_file_type() !== type)
+            return false;
+        if (path === DEFAULT_LOGIN_DIR || path.startsWith(`${DEFAULT_LOGIN_DIR}/`)) {
+            if (info.get_attribute_uint32('unix::uid') !== 0 ||
+                (info.get_attribute_uint32('unix::mode') & 0o022))
+                return false;
+        }
+        return !limit || (info.get_size() > 0 && info.get_size() <= limit);
+    } catch {
+        return false;
+    }
+}
+
 // GNOME 51 normally blurs the desktop on the unlock dialog and shows a solid
 // black #lockDialogGroup on the GDM login screen. Insert a non-interactive
 // layer behind the prompt without owning focus, input or authentication.
@@ -37,11 +55,10 @@ export class LockBackground {
     }
 
     _resolveLoginMediaPath() {
-        if (!this._loginDir || GLib.file_test(this._loginDir, GLib.FileTest.IS_SYMLINK))
+        if (!this._loginDir || !publishedFile(this._loginDir, Gio.FileType.DIRECTORY))
             return null;
         const activePath = GLib.build_filenamev([this._loginDir, 'active']);
-        if (!GLib.file_test(activePath, GLib.FileTest.IS_REGULAR) ||
-            GLib.file_test(activePath, GLib.FileTest.IS_SYMLINK))
+        if (!publishedFile(activePath, Gio.FileType.REGULAR, 64))
             return null;
         let name = '';
         try {
@@ -53,8 +70,7 @@ export class LockBackground {
         if (!MEDIA_NAME_RE.test(name))
             return null;
         const mediaPath = GLib.build_filenamev([this._loginDir, name]);
-        if (!GLib.file_test(mediaPath, GLib.FileTest.IS_REGULAR) ||
-            GLib.file_test(mediaPath, GLib.FileTest.IS_SYMLINK))
+        if (!publishedFile(mediaPath, Gio.FileType.REGULAR, 32 * 1024 * 1024))
             return null;
         return mediaPath;
     }
@@ -107,7 +123,8 @@ export class LockBackground {
                 return;
             }
             if (this._mode === 'gdm' && this._host === group) {
-                this._render();
+                if (this._video !== loginPath)
+                    this._render();
                 return;
             }
             this._detach(true);
@@ -188,12 +205,21 @@ export class LockBackground {
             return;
         const generation = ++this._generation;
         try {
-            const {LockVideo} = await import('./player.js');
+            // Never import the in-process GStreamer player in the greeter.
+            const Player = this._mode === 'gdm'
+                ? (await import('./loginVideo.js')).LoginVideo
+                : (await import('./player.js')).LockVideo;
             if (generation !== this._generation)
                 return;
-            this._player = new LockVideo(this._video,
-                (pixels, width, height) => this._paint(pixels, width, height),
-                error => this._failed(error));
+            this._player = new Player(this._video,
+                (pixels, width, height) => {
+                    if (generation === this._generation)
+                        this._paint(pixels, width, height);
+                },
+                error => {
+                    if (generation === this._generation)
+                        this._failed(error);
+                });
         } catch (error) {
             if (generation === this._generation)
                 this._failed(error);

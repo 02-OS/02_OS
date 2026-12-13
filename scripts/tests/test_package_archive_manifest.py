@@ -175,6 +175,7 @@ class PackageArchiveManifestTests(unittest.TestCase):
     def test_worktree_source_archive_matches_pkgbuild_inputs(self) -> None:
         members = self._stage_and_inspect(worktree=True)
         self._assert_archive_complete(members, "worktree")
+        self.assertIn("profile/airootfs/usr/share/gnome-shell/extensions/02-lock-screen@02os/loginVideo.js", members)
 
     def test_git_archive_matches_pkgbuild_inputs_when_clean(self) -> None:
         status = subprocess.run(

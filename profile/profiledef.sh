@@ -94,6 +94,7 @@ file_permissions=(
   ["/usr/share/gnome-shell/extensions/02-lock-screen@02os"]="0:0:755"
   ["/usr/share/gnome-shell/extensions/02-lock-screen@02os/extension.js"]="0:0:644"
   ["/usr/share/gnome-shell/extensions/02-lock-screen@02os/background.js"]="0:0:644"
+  ["/usr/share/gnome-shell/extensions/02-lock-screen@02os/loginVideo.js"]="0:0:644"
   ["/usr/share/gnome-shell/extensions/02-lock-screen@02os/player.js"]="0:0:644"
   ["/usr/share/gnome-shell/extensions/02-lock-screen@02os/metadata.json"]="0:0:644"
   ["/usr/share/gnome-shell/extensions/02-lock-screen@02os/schemas"]="0:0:755"
