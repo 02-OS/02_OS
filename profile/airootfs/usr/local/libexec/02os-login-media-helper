@@ -23,7 +23,7 @@ import uuid
 DEFAULT_LOGIN_DIR = Path("/var/lib/02os/login-screen")
 MEDIA_NAME_RE = re.compile(r"^[0-9a-f]{32}\.(png|webm)$")
 MAX_BYTES = 32 * 1024 * 1024
-MAX_VIDEO_SECONDS = 20.5
+MAX_VIDEO_SECONDS = 20
 MAGIC_BY_SUFFIX = {
     ".png": b"\x89PNG\r\n\x1a\n",
     ".webm": b"\x1a\x45\xdf\xa3",
@@ -72,7 +72,7 @@ def read_active_media(target_dir: Path) -> tuple[str, Path | None]:
 
 def _probe_copied_media(path: Path, suffix: str) -> None:
     if not shutil.which("ffprobe"):
-        return
+        raise ValueError("Install FFmpeg to verify the login-screen media.")
     fmt_whitelist = "png_pipe" if suffix == ".png" else "matroska,webm"
     try:
         proc = subprocess.run(
@@ -112,8 +112,8 @@ def _probe_copied_media(path: Path, suffix: str) -> None:
             raise ValueError("Login-screen image must be a normalized PNG up to 3840x3840.")
         return
 
-    if audio_streams:
-        raise ValueError("Login-screen video must not contain audio tracks.")
+    if audio_streams or len(streams) != 1:
+        raise ValueError("Login-screen video must contain only a single silent video track.")
     if stream.get("codec_name") != "vp8" or not (0 < width <= 1280 and 0 < height <= 720):
         raise ValueError("Login-screen video must be a normalized VP8 WebM up to 1280x720.")
     durations = [
@@ -121,10 +121,9 @@ def _probe_copied_media(path: Path, suffix: str) -> None:
         for src in (stream, info.get("format", {}))
         if src.get("duration") not in (None, "N/A")
     ]
-    if not durations:
+    if not durations or any(not math.isfinite(value) or value <= 0 for value in durations):
         raise ValueError("Login-screen video duration could not be verified.")
-    duration = max(durations)
-    if not math.isfinite(duration) or duration <= 0 or duration > MAX_VIDEO_SECONDS:
+    if max(durations) > MAX_VIDEO_SECONDS:
         raise ValueError("Login-screen video exceeds the 20-second limit.")
 
 
@@ -150,7 +149,7 @@ def set_login_media(source: Path, target_dir: Path, expected_uid: int | None = N
     if suffix not in MAGIC_BY_SUFFIX:
         raise ValueError("Login-screen media must be a normalized .png or .webm file.")
 
-    open_flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+    open_flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
     try:
         fd = os.open(str(source), open_flags)
     except OSError as exc:
@@ -188,8 +187,8 @@ def set_login_media(source: Path, target_dir: Path, expected_uid: int | None = N
                     out.write(chunk)
                 out.flush()
                 os.fsync(out.fileno())
-            os.chmod(tmp_path, 0o644)
             _probe_copied_media(tmp_path, suffix)
+            os.chmod(tmp_path, 0o644)
             os.replace(tmp_path, dest_path)
         except Exception:
             try:

@@ -160,7 +160,9 @@ def read_login_media(login_dir=DEFAULT_LOGIN_MEDIA_DIR):
 
 
 def apply_login_media(source_path, helper_path=LOGIN_MEDIA_HELPER, use_pkexec=True):
-    """Publish a normalized image/video to the GDM login screen or clear back to black."""
+    """Publish normalized login media with administrator approval, or restore black."""
+    if source_path and Path(source_path).suffix.lower() not in (".png", ".webm"):
+        return False, "Choose a prepared PNG image or WebM video."
     helper = Path(helper_path)
     if not helper.is_file():
         return False, "Login screen helper is not installed on this system."
@@ -1490,21 +1492,25 @@ def launch_gui(data_dir=None, config_dir=None):
             preview.add(frame)
             page.add(preview)
 
+            def add_media_choices(group, target):
+                for kind, title, subtitle, icon in (
+                    ("image", "Image", LOCK_MEDIA["image"][0], "image-x-generic-symbolic"),
+                    ("video", "Video", f"Up to {LOCK_VIDEO_SECONDS} seconds · Loops without sound",
+                     "video-x-generic-symbolic"),
+                ):
+                    row = Adw.ActionRow(title=title, subtitle=subtitle)
+                    row.add_prefix(Gtk.Image(icon_name=icon))
+                    button = Gtk.Button(label="Choose…", valign=Gtk.Align.CENTER)
+                    button.set_tooltip_text(f"Choose {kind} for the {target} screen")
+                    button.connect("clicked", self._choose_lock_media, kind, target)
+                    row.add_suffix(button)
+                    row.set_activatable_widget(button)
+                    group.add(row)
+
             self._lock_options = make_group("Lock Screen (Super+L)")
             self._lock_spinner = Gtk.Spinner()
             self._lock_options.set_header_suffix(self._lock_spinner)
-            for kind, title, subtitle, icon in (
-                ("image", "Image", LOCK_MEDIA["image"][0], "image-x-generic-symbolic"),
-                ("video", "Video", "Up to 20 seconds · Loops without sound", "video-x-generic-symbolic"),
-            ):
-                row = Adw.ActionRow(title=title, subtitle=subtitle)
-                row.add_prefix(Gtk.Image(icon_name=icon))
-                button = Gtk.Button(label="Choose…", valign=Gtk.Align.CENTER)
-                button.set_tooltip_text(f"Choose {title.lower()} for the lock screen")
-                button.connect("clicked", self._choose_lock_media, kind, "lock")
-                row.add_suffix(button)
-                row.set_activatable_widget(button)
-                self._lock_options.add(row)
+            add_media_choices(self._lock_options, "lock")
             black = Adw.ActionRow(title="Solid Black", subtitle="Default lock screen")
             black.add_prefix(Gtk.Image(icon_name="system-lock-screen-symbolic"))
             self._lock_reset = Gtk.Button(label="Use Black", valign=Gtk.Align.CENTER)
@@ -1523,7 +1529,7 @@ def launch_gui(data_dir=None, config_dir=None):
 
             match_row = Adw.ActionRow(
                 title="Same as Lock Screen",
-                subtitle="Publish your current lock screen image or video to the boot login screen",
+                subtitle="Copy your current lock screen image or video to the sign-in screen",
             )
             match_row.add_prefix(Gtk.Image(icon_name="object-select-symbolic"))
             self._login_match_btn = Gtk.Button(label="Apply to Login", valign=Gtk.Align.CENTER)
@@ -1532,18 +1538,7 @@ def launch_gui(data_dir=None, config_dir=None):
             match_row.set_activatable_widget(self._login_match_btn)
             self._login_options.add(match_row)
 
-            for kind, title, subtitle, icon in (
-                ("image", "Image", LOCK_MEDIA["image"][0], "image-x-generic-symbolic"),
-                ("video", "Video", "Up to 20 seconds · Loops without sound", "video-x-generic-symbolic"),
-            ):
-                row = Adw.ActionRow(title=title, subtitle=subtitle)
-                row.add_prefix(Gtk.Image(icon_name=icon))
-                button = Gtk.Button(label="Choose…", valign=Gtk.Align.CENTER)
-                button.set_tooltip_text(f"Choose {title.lower()} for the login screen")
-                button.connect("clicked", self._choose_lock_media, kind, "login")
-                row.add_suffix(button)
-                row.set_activatable_widget(button)
-                self._login_options.add(row)
+            add_media_choices(self._login_options, "login")
 
             login_black = Adw.ActionRow(title="Solid Black", subtitle="Default boot login screen")
             login_black.add_prefix(Gtk.Image(icon_name="system-lock-screen-symbolic"))
@@ -1598,10 +1593,10 @@ def launch_gui(data_dir=None, config_dir=None):
             self._stop_lock_preview()
             lock_name = self._s_lock.get_string("media") if self._s_lock else ""
             lock_path = lock_media_path(self._lock_dir, lock_name)
-            login_name, login_path = read_login_media(self._login_dir)
+            _, login_path = read_login_media(self._login_dir)
 
             self._lock_reset.set_sensitive(bool(lock_name))
-            self._login_reset.set_sensitive(bool(login_name))
+            self._login_reset.set_sensitive(login_path is not None)
             self._login_match_btn.set_sensitive(lock_path is not None)
 
             lock_status = (

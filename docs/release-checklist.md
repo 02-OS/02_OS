@@ -33,6 +33,16 @@ AGENT_BINARY=components/02-agent/target/debug/02 python3 -m unittest discover -s
 - Do not change DNS or MX for `02os.xyz`.
 - Do not add telemetry or a mandatory account.
 
+## Login video regression [#197](https://github.com/02-OS/02_OS/issues/197)
+
+Use a disposable **installed** VM with a snapshot and console access, then a reserved AMD test machine. The live image can skip the greeter. Keep the video disabled on working machines until this check passes.
+
+1. Record both the Appearance and OS revisions and the rebuilt ISO SHA-256. Confirm black and PNG sign-in, the 02 reveal and an independent Super+L selection.
+2. Follow the synthetic 18.25-second WebM recipe in #197. Test **Login Screen → Video** and **Same as Lock Screen → Apply to Login** separately, including cancelling administrator approval. Accept 20 seconds and reject 20.2 seconds without replacing the last valid selection.
+3. Cold boot with the approved clip and a fresh greeter cache. Confirm visible motion behind the native prompt, silent playback and immediate keyboard input. Sign in while the video loads. Confirm the active user session is Wayland. Log out, watch two loops and sign in again. Check that the greeter decoder exits. Include an existing WebM selection on upgrade.
+4. On the disposable VM, test absent or corrupt media and a stalled decoder. Confirm the prompt remains usable on black, including after a monitor change. Check that the greeter extensions still load on the following boot.
+5. Record the two successful desktop logins and sanitized logs in [#191](https://github.com/02-OS/02_OS/issues/191). Keep #197 open until the rebuilt image passes.
+
 ## Scope that stays open
 
 A green checklist does not close the foundation contract C1–C8. It does not prove a live GNOME Shell 51 session. It does not prove a booted ISO.

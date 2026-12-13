@@ -552,6 +552,8 @@ class OSProfileTests(unittest.TestCase):
             self.assertEqual((target / "etc/dconf/db/gdm").read_bytes(), b"gdm-db")
             self.assertFalse((target / "usr/share/backgrounds/02os/desktop.jpg").exists())
             self.assertTrue((target / "usr/share/gnome-shell/extensions/02-lock-screen@02os/player.js").is_file())
+            login_player = "usr/share/gnome-shell/extensions/02-lock-screen@02os/loginVideo.js"
+            self.assertEqual((target / login_player).read_bytes(), (OVERLAY / login_player).read_bytes())
             self.assertEqual((target / "usr/share/plymouth/themes/02-zero-portal/02-zero-portal.plymouth").read_text(), "theme")
             self.assertEqual((target / "etc/plymouth/plymouthd.conf").read_text(), "[Daemon]\nTheme=02-zero-portal\n")
             self.assertFalse((target / "etc/mkinitcpio.conf.d/archiso.conf").exists())

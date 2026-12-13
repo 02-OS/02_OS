@@ -7,7 +7,8 @@ export default class LockScreen extends Extension {
     enable() {
         let settings = null;
         try {
-            settings = this.getSettings();
+            if (!Main.sessionMode.isGreeter)
+                settings = this.getSettings();
         } catch (error) {
             console.warn(`02 Lock Screen: ${error.message}`);
         }
